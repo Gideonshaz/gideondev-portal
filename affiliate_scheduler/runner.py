@@ -7,6 +7,8 @@ Flow per run:
   4. DRY RUN (default): report what would happen. LIVE only when BOTH the portal switch
      and the repository variable SCHEDULER_LIVE_ARMED=true are on.
   5. Report the result back to the portal.
+  6. Read only: report every LIVE GMV Max campaign on the account, so the portal can list new
+     affiliates as "pending" for an Approve tap in the app (nothing is approved here).
 
 Exit code is 0 unless the run itself broke (so GitHub shows a red run you can see).
 """
@@ -17,7 +19,7 @@ import sys
 import urllib.parse
 
 from affiliate_scheduler import live_history, live_stats, mcp_client, tiktok_ops
-from affiliate_scheduler.safety import ADVERTISER_ID, APPROVED_AFFILIATES, PROTECTED_IDS
+from affiliate_scheduler.safety import ADVERTISER_ID, PROTECTED_IDS, clean_approved
 
 
 def log(**kw):
@@ -40,12 +42,13 @@ class Portal:
         return status, data
 
 
-def precheck(op):
+def precheck(op, approved=None):
     """Reject anything that is not the exact approved campaign before any network call."""
+    approved = clean_approved(approved)
     cid = str(op.get("campaign_id", ""))
     if cid in PROTECTED_IDS:
         return "Protected campaign"
-    if cid not in APPROVED_AFFILIATES or op.get("campaign_name") != APPROVED_AFFILIATES[cid]:
+    if cid not in approved or op.get("campaign_name") != approved[cid]:
         return "Campaign not approved"
     if op.get("advertiser_id") != ADVERTISER_ID:
         return "Wrong advertiser"
@@ -60,6 +63,7 @@ def run(portal, armed_env, run_id, http=mcp_client._http):
         log(event="claim_failed", status=status, error=claim.get("error"), message=claim.get("message"))
         return 1
     ops = claim.get("operations", [])
+    approved = clean_approved(claim.get("approved"))   # the portal's list; built-in if it sent none
     live = bool(claim.get("live_enabled")) and armed_env
     mode = "LIVE" if live else "DRY_RUN"
     log(event="claimed", count=len(ops), mode=mode, portal_live=claim.get("live_enabled"), armed_env=armed_env)
@@ -87,7 +91,7 @@ def run(portal, armed_env, run_id, http=mcp_client._http):
     broken = 0
     for op in ops:
         result, message = "failed", ""
-        reason = precheck(op)
+        reason = precheck(op, approved)
         if reason:
             result, message = "rejected", reason
         elif auth_problem:
@@ -95,7 +99,7 @@ def run(portal, armed_env, run_id, http=mcp_client._http):
         else:
             try:
                 result, message = tiktok_ops.set_status(session, tools, op["campaign_id"],
-                                                        op["operation"], live)
+                                                        op["operation"], live, approved)
             except ValueError as e:          # safety gate said no
                 result, message = "rejected", str(e)
             except mcp_client.AuthError as e:
@@ -109,12 +113,27 @@ def run(portal, armed_env, run_id, http=mcp_client._http):
             result=result, message=message, attempt=op.get("attempt"), report_status=rs)
         if rs != 200:
             broken = 1
-    report_history(portal, session, tools, auth_problem)
-    report_stats(portal, session, tools, auth_problem)
+    report_campaigns(portal, session, tools, auth_problem)
+    report_history(portal, session, tools, auth_problem, approved=approved)
+    report_stats(portal, session, tools, auth_problem, approved=approved)
     return broken
 
 
-def report_history(portal, session, tools, auth_problem, now=None):
+def report_campaigns(portal, session, tools, auth_problem):
+    """Read only: every LIVE GMV Max campaign on the account (ViVid HAIR left out) goes to the
+    portal, which lists unknown ones as pending. Never raises, never approves anything."""
+    if auth_problem or session is None:
+        return
+    try:
+        found = tiktok_ops.list_live_campaigns(session, tools)
+        rs, rb = portal.post("/api/scheduler/runner/campaigns", {"campaigns": found})
+        log(event="campaigns", ok=rs == 200, found=len(found), new=rb.get("new", []) if rs == 200 else [],
+            error="" if rs == 200 else str(rb.get("message", ""))[:200])
+    except Exception as e:          # discovery must never break the scheduler
+        log(event="campaigns", ok=False, error=str(e)[:300])
+
+
+def report_history(portal, session, tools, auth_problem, now=None, approved=None):
     """Read-only daily history for the app: today and yesterday every run (TikTok adds late
     orders to yesterday), and every day since the campaign started the first time. Never raises."""
     if auth_problem or session is None or any(t not in (tools or {}) for t in live_stats.TOOLS):
@@ -128,7 +147,7 @@ def report_history(portal, session, tools, auth_problem, now=None):
     if status != 200:
         log(event="history", ok=False, error=f"coverage {status}: {cov.get('message', '')}"[:300])
         return
-    for cid in APPROVED_AFFILIATES:
+    for cid in clean_approved(approved):
         try:
             first_run, store = live_history.campaign_info(session, cid)
             have = (cov.get("campaigns") or {}).get(cid)
@@ -152,9 +171,9 @@ def report_history(portal, session, tools, auth_problem, now=None):
             log(event="history", campaign_id=cid, ok=False, error=str(e)[:300])
 
 
-def report_stats(portal, session, tools, auth_problem):
+def report_stats(portal, session, tools, auth_problem, approved=None):
     """Read-only LIVE stats for the app, after any ON/OFF work. Never raises."""
-    for cid in APPROVED_AFFILIATES:
+    for cid in clean_approved(approved):
         try:
             if auth_problem or session is None:
                 raise mcp_client.McpError(auth_problem or "no TikTok session")

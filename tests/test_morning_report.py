@@ -58,7 +58,7 @@ def test_runner_sends_sessions_backfill_then_three_days():
     s = mcp_client.McpSession(MCP, "AT", http=tk)
     s.initialize()
     runner.report_history(p, s, s.list_tools(), None, now=NOW)
-    assert {x["campaign_id"] for x in p.sessions} == {APPROVED, NAZIFA, FAIDI}
+    assert {x["campaign_id"] for x in p.sessions} == {APPROVED, NAZIFA, FAIDI, "1883874878837938"}
     rooms = [c[1] for c in tk.calls if c[1].get("dimensions") == ["room_id"] and "gross_revenue" in c[1]["metrics"]]
     assert rooms[0]["start_date"] == "2026-11-12"                    # first time: since the campaign started
     tk, p = FakeTikTok(stats_tools=True), FakePortal([])

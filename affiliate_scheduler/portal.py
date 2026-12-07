@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 
 from affiliate_scheduler import mcp_client, morning_report, timing
-from affiliate_scheduler.safety import ADVERTISER_ID, APPROVED_AFFILIATES, PROTECTED_IDS
+from affiliate_scheduler.safety import ADVERTISER_ID, PROTECTED_IDS, clean_approved
 
 bp = Blueprint("scheduler", __name__)
 MAX_ATTEMPTS = 3
@@ -228,15 +228,39 @@ def exec_json(r):
     return d
 
 
+# ------------------------------------------------------------------ approved campaigns
+CAMPAIGN_STATES = ("approved", "pending", "ignored")
+
+
+def approved_map(conn=None):
+    """{campaign_id: name} of approved affiliates, oldest approval first. Protected IDs never."""
+    if conn is None:
+        with db() as c:
+            return approved_map(c)
+    rows = conn.execute("""SELECT campaign_id, campaign_name FROM sched_campaigns
+                           WHERE state='approved' AND advertiser_id=%s
+                           ORDER BY decided_at NULLS LAST, campaign_id""", (ADVERTISER_ID,)).fetchall()
+    return clean_approved({r[0]: r[1] for r in rows})
+
+
+def _campaign_json(r):
+    cid, name, state, tk_name, tk_status, found, decided = r
+    return {"campaign_id": cid, "campaign_name": name, "advertiser_id": ADVERTISER_ID, "type": "LIVE_GMV_MAX",
+            "state": state, "tiktok_name": tk_name, "tiktok_status": tk_status,
+            "name_mismatch": bool(tk_name) and tk_name != name,
+            "discovered_at": iso(found), "decided_at": iso(decided)}
+
+
 # ------------------------------------------------------------------ validation
-def validate(payload, now=None):
+def validate(payload, now=None, approved=None):
     now = now or now_utc()
+    approved = approved_map() if approved is None else approved
     if not isinstance(payload, dict):
         raise ValueError("Body must be a JSON object")
     cid = str(payload.get("campaign_id", ""))
     if cid in PROTECTED_IDS:
         raise ValueError("That campaign is protected and can never be scheduled")
-    if cid not in APPROVED_AFFILIATES:
+    if cid not in approved:
         raise ValueError("Campaign is not approved for scheduling")
     stype = payload.get("schedule_type")
     if stype not in ("once", "weekly"):
@@ -270,7 +294,7 @@ def validate(payload, now=None):
     active = payload.get("active", True)
     if not isinstance(active, bool):
         raise ValueError("active must be true or false")
-    return {"campaign_id": cid, "campaign_name": APPROVED_AFFILIATES[cid],
+    return {"campaign_id": cid, "campaign_name": approved[cid],
             "advertiser_id": ADVERTISER_ID, "schedule_type": stype, "live_date": live_date,
             "weekdays": weekdays, "live_start": start, "live_end": end, "lead_minutes": lead,
             "label": label, "active": active}
@@ -309,8 +333,47 @@ def api_live():
 @bp.get("/api/scheduler/v1/campaigns")
 @device_api
 def api_campaigns():
-    return jsonify(campaigns=[{"campaign_id": cid, "campaign_name": name, "advertiser_id": ADVERTISER_ID,
-                               "type": "LIVE_GMV_MAX"} for cid, name in APPROVED_AFFILIATES.items()])
+    """campaigns = approved (schedulable), pending = found by the scheduler run, waiting for a tap."""
+    with db() as conn:
+        rows = conn.execute("""SELECT campaign_id, campaign_name, state, tiktok_name, tiktok_status,
+                                      discovered_at, decided_at FROM sched_campaigns
+                               WHERE advertiser_id=%s ORDER BY decided_at NULLS LAST, discovered_at,
+                               campaign_id""", (ADVERTISER_ID,)).fetchall()
+    items = [_campaign_json(r) for r in rows if r[0] not in PROTECTED_IDS]
+    return jsonify(campaigns=[c for c in items if c["state"] == "approved"],
+                   pending=[c for c in items if c["state"] == "pending"])
+
+
+def _decide(cid, want):
+    b = request.get_json(silent=True) or {}
+    if cid in PROTECTED_IDS:
+        return err("PROTECTED", "That campaign is protected and can never be approved", 400)
+    with db() as conn:
+        row = conn.execute("SELECT campaign_name, state FROM sched_campaigns WHERE campaign_id=%s FOR UPDATE",
+                           (cid,)).fetchone()
+        if not row:
+            return err("NOT_FOUND", "Campaign not found", 404)
+        if want == "approved" and b.get("campaign_name") != row[0]:
+            return err("CONFIRM_REQUIRED", "Send the campaign's name to confirm the approval", 400)
+        if row[1] == "approved":
+            return err("ALREADY_APPROVED", "Already approved", 409)
+        r = conn.execute("""UPDATE sched_campaigns SET state=%s, decided_at=now() WHERE campaign_id=%s
+                            RETURNING campaign_id, campaign_name, state, tiktok_name, tiktok_status,
+                                      discovered_at, decided_at""", (want, cid)).fetchone()
+    return jsonify(campaign=_campaign_json(r))
+
+
+@bp.post("/api/scheduler/v1/campaigns/<cid>/approve")
+@device_api
+def api_campaign_approve(cid):
+    """One tap in the app. Only campaigns the scheduler run found can be approved."""
+    return _decide(cid, "approved")
+
+
+@bp.post("/api/scheduler/v1/campaigns/<cid>/ignore")
+@device_api
+def api_campaign_ignore(cid):
+    return _decide(cid, "ignored")
 
 
 @bp.get("/api/scheduler/v1/schedules")
@@ -491,7 +554,36 @@ def runner_claim():
     with db() as conn:
         live = conn.execute("SELECT live_enabled FROM sched_settings WHERE id=1").fetchone()[0]
         ops = claim_due(conn, now_utc(), run_id)
-    return jsonify(live_enabled=live, server_time=now_utc().isoformat(), operations=ops)
+        approved = approved_map(conn)
+    return jsonify(live_enabled=live, server_time=now_utc().isoformat(), operations=ops, approved=approved)
+
+
+@bp.post("/api/scheduler/runner/campaigns")
+@runner_api
+def runner_campaigns():
+    """LIVE GMV Max campaigns the scheduler run found (read-only TikTok data). Unknown ones are
+    stored as 'pending'; this never approves anything and never touches ViVid HAIR."""
+    b = request.get_json(silent=True) or {}
+    raw = b.get("campaigns")
+    if not isinstance(raw, list) or len(raw) > 500:
+        return err("INVALID", "campaigns must be a list (max 500)", 400)
+    new = []
+    with db() as conn:
+        for c in raw:
+            if not isinstance(c, dict):
+                continue
+            cid, name = str(c.get("campaign_id", "")), str(c.get("campaign_name") or "").strip()[:200]
+            status = str(c.get("status") or "")[:40]
+            if cid in PROTECTED_IDS or not cid.isdigit() or not 6 <= len(cid) <= 25 or not name:
+                continue
+            r = conn.execute("""INSERT INTO sched_campaigns (campaign_id, campaign_name, tiktok_name, tiktok_status,
+                                    seen_at) VALUES (%s, %s, %s, %s, now())
+                                ON CONFLICT (campaign_id) DO UPDATE SET tiktok_name=EXCLUDED.tiktok_name,
+                                  tiktok_status=EXCLUDED.tiktok_status, seen_at=now()
+                                RETURNING (xmax = 0)""", (cid, name, name, status)).fetchone()
+            if r[0]:
+                new.append(name)
+    return jsonify(ok=True, new=new)
 
 
 @bp.post("/api/scheduler/runner/report")
@@ -538,7 +630,7 @@ def runner_stats():
     """Latest read-only LIVE stats from the scheduler run (GitHub). Never changes a schedule."""
     b = request.get_json(silent=True) or {}
     cid = str(b.get("campaign_id", ""))
-    if cid not in APPROVED_AFFILIATES:
+    if cid not in approved_map():
         return err("INVALID", "Not an approved campaign", 400)
     stats = _clean_stats(b.get("stats"))
     error = str(b.get("error") or "")[:300]
@@ -561,9 +653,10 @@ def api_stats():
     """Latest LIVE stats for the app. Keeps the last good figures when a read fails."""
     with db() as conn:
         rows = conn.execute("SELECT campaign_id, stats, error, fetched_at, ok_at FROM sched_live_stats").fetchall()
+        approved = approved_map(conn)
     found = {r[0]: r for r in rows}
     out = []
-    for cid, name in APPROVED_AFFILIATES.items():
+    for cid, name in approved.items():
         r = found.get(cid)
         stats = r[1] if r else None
         if isinstance(stats, str):
@@ -604,9 +697,10 @@ def runner_history_coverage():
     with db() as conn:
         rows = conn.execute("SELECT campaign_id, min(day) FROM sched_live_daily GROUP BY campaign_id").fetchall()
         sess = dict(conn.execute("SELECT campaign_id, count(*) FROM sched_live_sessions GROUP BY campaign_id").fetchall())
+        approved = approved_map(conn)
     found = {r[0]: r[1].isoformat() for r in rows}
-    return jsonify(campaigns={cid: found.get(cid) for cid in APPROVED_AFFILIATES},
-                   sessions={cid: sess.get(cid, 0) for cid in APPROVED_AFFILIATES})
+    return jsonify(campaigns={cid: found.get(cid) for cid in approved},
+                   sessions={cid: sess.get(cid, 0) for cid in approved})
 
 
 def _session_row(r):
@@ -631,7 +725,7 @@ def runner_sessions():
     """Per-LIVE figures from the scheduler run (read-only TikTok data). Upserts by room."""
     b = request.get_json(silent=True) or {}
     cid = str(b.get("campaign_id", ""))
-    if cid not in APPROVED_AFFILIATES:
+    if cid not in approved_map():
         return err("INVALID", "Not an approved campaign", 400)
     raw = b.get("sessions")
     if not isinstance(raw, list) or len(raw) > 1000:
@@ -664,11 +758,12 @@ def api_morning_report():
         rows = conn.execute("""SELECT campaign_id, room_id, started_at, minutes, ongoing, cost, gmv, orders, updated_at
                                FROM sched_live_sessions WHERE started_at >= %s AND started_at < %s
                                ORDER BY started_at""", (start, start + timedelta(days=1))).fetchall()
+        approved = approved_map(conn)
     found = []
     for r in rows:
-        if r[0] not in APPROVED_AFFILIATES:
+        if r[0] not in approved:
             continue
-        found.append((APPROVED_AFFILIATES[r[0]], {"started_at": r[2], "minutes": r[3], "ongoing": r[4],
+        found.append((approved[r[0]], {"started_at": r[2], "minutes": r[3], "ongoing": r[4],
                                                   "cost": float(r[5]), "gmv": float(r[6]), "orders": r[7],
                                                   "updated_at": r[8]}))
     return jsonify(date=day.isoformat(), text=morning_report.build(day, found),
@@ -684,7 +779,7 @@ def runner_history():
     """Daily figures from the scheduler run (read-only TikTok data). Upserts by campaign + day."""
     b = request.get_json(silent=True) or {}
     cid = str(b.get("campaign_id", ""))
-    if cid not in APPROVED_AFFILIATES:
+    if cid not in approved_map():
         return err("INVALID", "Not an approved campaign", 400)
     raw = b.get("rows")
     if not isinstance(raw, list) or len(raw) > 400:
@@ -738,7 +833,8 @@ def api_history():
     if start > end or (end - start).days > 366:
         return err("INVALID", "Range must be 1 to 367 days", 400)
     want = request.args.get("campaign_id")
-    if want and want not in APPROVED_AFFILIATES:
+    approved = approved_map()
+    if want and want not in approved:
         return err("INVALID", "Not an approved campaign", 400)
     with db() as conn:
         rows = conn.execute("""SELECT campaign_id, day, cost, gmv, orders, live_views, views_10s, follows,
@@ -746,7 +842,7 @@ def api_history():
                                WHERE day BETWEEN %s AND %s ORDER BY day DESC""", (start, end)).fetchall()
         first = dict(conn.execute("SELECT campaign_id, min(day) FROM sched_live_daily GROUP BY campaign_id").fetchall())
     out = []
-    for cid, name in APPROVED_AFFILIATES.items():
+    for cid, name in approved.items():
         if want and cid != want:
             continue
         days = []
@@ -811,7 +907,7 @@ def _page(**extra):
     runner_ready = len(os.environ.get("SCHEDULER_RUNNER_TOKEN", "")) >= 32
     return render_template("scheduler.html", auth=auth, live=live, devices=devices, scheds=scheds,
                            execs=execs, runner_ready=runner_ready, mcp_url=mcp_url(),
-                           approved=APPROVED_AFFILIATES, advertiser=ADVERTISER_ID, **extra)
+                           approved=approved_map(), advertiser=ADVERTISER_ID, **extra)
 
 
 @bp.get("/scheduler")

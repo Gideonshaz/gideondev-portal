@@ -64,7 +64,7 @@ def test_history_endpoints(env, device):
     assert env.post("/api/scheduler/runner/history", headers=h,
                     json={"campaign_id": "1869666392557778", "rows": []}).status_code == 400
     assert env.post("/api/scheduler/runner/history-coverage", headers=h, json={}).json["campaigns"] == {
-        APPROVED: None, NAZIFA: None, FAIDI: None}
+        APPROVED: None, NAZIFA: None, FAIDI: None, "1883874878837938": None}
     rows = [{"day": "2026-11-15", "cost": 20, "gmv": 100, "orders": 4, "live_views": 500, "views_10s": 100,
              "follows": 2, "live_minutes": 120, "sessions": 1},
             {"day": "2026-11-16", "cost": 10, "gmv": 70, "orders": 6, "live_views": None, "views_10s": None,
@@ -92,5 +92,5 @@ def test_history_endpoints(env, device):
 
 
 def test_daily_table_refuses_other_campaigns(env):
-    with conn() as c, pytest.raises(psycopg.errors.CheckViolation):
+    with conn() as c, pytest.raises(psycopg.errors.ForeignKeyViolation):
         c.execute("INSERT INTO sched_live_daily (campaign_id, day) VALUES ('1869666392557778', '2026-11-16')")

@@ -6,7 +6,7 @@ message instead of guessing.
 """
 from affiliate_scheduler import mcp_client
 from affiliate_scheduler.safety import (
-    ADVERTISER_ID, APPROVED_AFFILIATES, PROTECTED_IDS, Campaign, verify_live_campaign,
+    ADVERTISER_ID, PROTECTED_IDS, Campaign, clean_approved, verify_live_campaign,
 )
 
 READ_TOOL = "gmv_max_campaign_get"
@@ -47,12 +47,13 @@ def _find_items(payload, campaign_id):
     return found
 
 
-def make_fetcher(session, tools):
+def make_fetcher(session, tools, approved=None):
     """Return fetch(advertiser_id, campaign_id) -> Campaign for verify_live_campaign."""
     check_schema(tools, READ_TOOL, READ_ARGS)
+    approved = clean_approved(approved)
 
     def fetch(advertiser_id, campaign_id):
-        if advertiser_id != ADVERTISER_ID or campaign_id not in APPROVED_AFFILIATES:
+        if advertiser_id != ADVERTISER_ID or campaign_id not in approved:
             raise ValueError("Refusing to look up an unapproved campaign")
         args = {"advertiser_id": advertiser_id,
                 "filtering": {"gmv_max_promotion_types": ["LIVE_GMV_MAX"],
@@ -76,20 +77,21 @@ def make_fetcher(session, tools):
     return fetch
 
 
-def read_campaign(session, tools, campaign_id):
+def read_campaign(session, tools, campaign_id, approved=None):
     """Read-only verification used by the manual verify workflow (affiliate_scheduler.verify)."""
-    fetch = make_fetcher(session, tools)
-    campaign = verify_live_campaign(fetch, campaign_id, "DISABLE")  # read only; no write follows
+    fetch = make_fetcher(session, tools, approved)
+    campaign = verify_live_campaign(fetch, campaign_id, "DISABLE", approved)  # read only; no write follows
     return campaign, fetch.last_status
 
 
-def set_status(session, tools, campaign_id, operation, live):
+def set_status(session, tools, campaign_id, operation, live, approved=None):
     """Verify, then (only if live) change status of exactly one approved campaign.
 
     Returns (result, detail) where result is 'dry_run' or 'succeeded'. Raises on any failure.
     """
-    fetch = make_fetcher(session, tools)
-    campaign = verify_live_campaign(fetch, campaign_id, operation)
+    approved = clean_approved(approved)
+    fetch = make_fetcher(session, tools, approved)
+    campaign = verify_live_campaign(fetch, campaign_id, operation, approved)
     before = fetch.last_status
     if not live:
         return "dry_run", (f"Verified {campaign.name} ({campaign.campaign_id}), status {before}. "
@@ -97,15 +99,50 @@ def set_status(session, tools, campaign_id, operation, live):
     check_schema(tools, WRITE_TOOL, WRITE_ARGS)
     ids = [campaign.campaign_id]
     # Final hard gate right next to the write.
-    if (len(ids) != 1 or ids[0] not in APPROVED_AFFILIATES or ids[0] in PROTECTED_IDS
+    if (len(ids) != 1 or ids[0] not in approved or ids[0] in PROTECTED_IDS
             or operation not in ("ENABLE", "DISABLE")):
         raise ValueError("Final gate rejected the write")
     if before == operation:
         return "succeeded", f"{campaign.name} already {operation}; nothing to change"
     session.call_tool(WRITE_TOOL, {"advertiser_id": ADVERTISER_ID, "campaign_ids": ids,
                                    "operation_status": operation})
-    verify_live_campaign(fetch, campaign_id, operation)
+    verify_live_campaign(fetch, campaign_id, operation, approved)
     if fetch.last_status != operation:
         raise mcp_client.McpError(
             f"Status after update is {fetch.last_status}, expected {operation}")
     return "succeeded", f"{campaign.name} changed {before} -> {operation} (verified)"
+
+
+def _status_text(item):
+    return " ".join(str(item.get(k) or "") for k in ("operation_status", "status", "secondary_status")).upper()
+
+
+def list_live_campaigns(session, tools, max_pages=10):
+    """Read only: every LIVE GMV Max campaign on the ad account as [{campaign_id, campaign_name,
+    status}]. Protected ViVid campaigns and deleted ones are left out. Never writes."""
+    tool = check_schema(tools, READ_TOOL, READ_ARGS)
+    props = (tool.get("inputSchema") or {}).get("properties") or {}
+    found, page = {}, 1
+    while page <= max_pages:
+        args = {"advertiser_id": ADVERTISER_ID, "filtering": {"gmv_max_promotion_types": ["LIVE_GMV_MAX"]}}
+        if "page" in props:
+            args["page"] = page
+        if "page_size" in props:
+            args["page_size"] = 100
+        payload = mcp_client.tool_payload(session.call_tool(READ_TOOL, args))
+        if isinstance(payload, dict) and payload.get("code", 0) != 0:
+            raise mcp_client.McpError(f"{READ_TOOL}: {payload.get('message')}")
+        for item in _find_items(payload, None):
+            cid = str(item["campaign_id"])
+            adv = str(item.get("advertiser_id") or ADVERTISER_ID)
+            explicit = next((item[k] for k in TYPE_KEYS if item.get(k)), None)
+            if (cid in PROTECTED_IDS or adv != ADVERTISER_ID or "DELETE" in _status_text(item)
+                    or (explicit and str(explicit) != "LIVE_GMV_MAX")):
+                continue
+            found[cid] = {"campaign_id": cid, "campaign_name": str(item["campaign_name"])[:200],
+                          "status": str(item.get("operation_status") or item.get("status") or "")[:40]}
+        info = ((payload.get("data") or {}).get("page_info") or {}) if isinstance(payload, dict) else {}
+        if "page" not in props or page >= int(info.get("total_page") or 1):
+            break
+        page += 1
+    return list(found.values())

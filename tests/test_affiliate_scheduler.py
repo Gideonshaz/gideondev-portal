@@ -11,7 +11,7 @@ import psycopg
 import pytest
 
 import app as portal_app
-from affiliate_scheduler import mcp_client, portal, runner, timing, verify
+from affiliate_scheduler import mcp_client, portal, runner, safety, timing, verify
 from affiliate_scheduler.safety import ADVERTISER_ID, PROTECTED_IDS
 
 APPROVED = "1881634554090609"
@@ -88,11 +88,12 @@ def payload(**kw):
 ])
 def test_validate_rejects(bad, msg):
     with pytest.raises(ValueError, match=msg):
-        portal.validate(payload(**bad))
+        portal.validate(payload(**bad), approved=dict(safety.APPROVED_AFFILIATES))
 
 
 def test_validate_ignores_client_name_and_advertiser():
-    v = portal.validate(payload(campaign_name="ViVid HAIR", advertiser_id="999"))
+    v = portal.validate(payload(campaign_name="ViVid HAIR", advertiser_id="999"),
+                        approved=dict(safety.APPROVED_AFFILIATES))
     assert v["campaign_name"] == "tashafrh" and v["advertiser_id"] == ADVERTISER_ID
 
 
@@ -184,7 +185,7 @@ def test_api_status_and_campaigns(env, device):
     st = env.get("/api/scheduler/v1/status", headers=device).json
     assert st["live_enabled"] is False and st["mode"] == "DRY_RUN" and st["tiktok"]["state"] == "NOT_CONNECTED"
     camps = env.get("/api/scheduler/v1/campaigns", headers=device).json["campaigns"]
-    assert [c["campaign_id"] for c in camps] == [APPROVED, "1882182698757202", "1882889601684577"]
+    assert [c["campaign_id"] for c in camps] == [APPROVED, "1882182698757202", "1882889601684577", AISYAH]
 
 
 # ------------------------------------------------------------------ claiming
@@ -439,6 +440,7 @@ class FakePortal:
         self.ops, self.live, self.token_status = ops, live, token_status
         self.session_cov = {}
         self.reports, self.history, self.coverage, self.sessions = [], [], {}, []
+        self.discovered = []
 
     def post(self, path, body):
         if path.endswith("/claim"):
@@ -455,6 +457,9 @@ class FakePortal:
         if path.endswith("/sessions"):
             self.sessions.append(body)
             return 200, {"ok": True}
+        if path.endswith("/runner/campaigns"):
+            self.discovered.append(body)
+            return 200, {"ok": True, "new": []}
         self.reports.append(body)
         return 200, {"ok": True}
 
@@ -494,7 +499,8 @@ def test_runner_rejects_before_any_call(bad):
     tk, p = FakeTikTok(), FakePortal([op(**bad)], live=True)
     runner.run(p, armed_env=True, run_id="t", http=tk)
     assert p.reports[0]["status"] == "rejected"
-    assert tk.calls == []                                                # never even read
+    # never even read: the only call is the read-only discovery listing (no campaign_ids)
+    assert all(n == "gmv_max_campaign_get" and "campaign_ids" not in a["filtering"] for n, a in tk.calls)
 
 
 @pytest.mark.parametrize("campaign,why", [
@@ -601,8 +607,8 @@ def test_runner_reports_live_stats_read_only():
     tk, p = FakeTikTok(stats_tools=True), FakePortal([], live=True)
     assert runner.run(p, armed_env=True, run_id="t", http=tk) == 0
     assert tk.writes() == []
-    assert {c[0] for c in tk.calls} == {"campaign_gmv_max_info_get", "gmv_max_report_get"}
-    assert [r["campaign_id"] for r in p.reports] == [APPROVED, "1882182698757202", "1882889601684577"]
+    assert {c[0] for c in tk.calls} == {"campaign_gmv_max_info_get", "gmv_max_report_get", "gmv_max_campaign_get"}
+    assert [r["campaign_id"] for r in p.reports] == [APPROVED, "1882182698757202", "1882889601684577", AISYAH]
     st = p.reports[0]
     assert st["campaign_id"] == APPROVED and st["error"] == ""
     s = st["stats"]
@@ -644,17 +650,18 @@ def test_stats_endpoints(env, device):
 # ------------------------------------------------------------------ second affiliate: nazifaiskandar
 NAZIFA = "1882182698757202"
 FAIDI = "1882889601684577"
+AISYAH = "1883874878837938"
 
 
 def test_nazifa_listed_and_schedulable(env, device):
     names = {c["campaign_id"]: c["campaign_name"]
              for c in env.get("/api/scheduler/v1/campaigns", headers=device).json["campaigns"]}
-    assert names == {APPROVED: "tashafrh", NAZIFA: "nazifaiskandar", FAIDI: "faidisini"}
+    assert names == {APPROVED: "tashafrh", NAZIFA: "nazifaiskandar", FAIDI: "faidisini", AISYAH: "AISYAH"}
     r = env.post("/api/scheduler/v1/schedules", json=payload(campaign_id=NAZIFA), headers=device)
     assert r.status_code == 201, r.json
     assert r.json["schedule"]["campaign_name"] == "nazifaiskandar"
     stats = {c["campaign_id"] for c in env.get("/api/scheduler/v1/stats", headers=device).json["campaigns"]}
-    assert stats == {APPROVED, NAZIFA, FAIDI}
+    assert stats == {APPROVED, NAZIFA, FAIDI, AISYAH}
 
 
 def test_db_lock_pairs_id_with_its_own_name(env):
@@ -687,20 +694,136 @@ def test_faidisini_schedulable(env, device):
     assert r.json["schedule"]["campaign_name"] == "faidisini"
 
 
-def test_migration_012_upgrades_existing_db(env):
-    """Live DB has the two-affiliate locks from 010/011; 012 must widen both in place."""
+def test_migration_014_upgrades_existing_db(env):
+    """Live DB has the hard-coded three-affiliate locks from 012/013 and real schedules;
+    014 must move them to sched_campaigns without losing a row."""
     from migrations import MIGRATIONS
+    m = dict(MIGRATIONS)
     with conn() as c:
-        c.execute("ALTER TABLE sched_schedules DROP CONSTRAINT sched_only_approved")
-        c.execute(dict(MIGRATIONS)["010_approve_nazifaiskandar"])
-        c.execute("ALTER TABLE sched_live_daily DROP CONSTRAINT sched_live_daily_campaign_id_check")
-        c.execute("""ALTER TABLE sched_live_daily ADD CONSTRAINT sched_live_daily_campaign_id_check
-                     CHECK (campaign_id IN ('1881634554090609', '1882182698757202'))""")
-        with pytest.raises(psycopg.errors.CheckViolation):
-            with c.transaction():
-                c.execute("INSERT INTO sched_live_daily (campaign_id, day) VALUES (%s, '2026-11-26')", (FAIDI,))
-        c.execute(dict(MIGRATIONS)["012_approve_faidisini"])
-        c.execute("INSERT INTO sched_live_daily (campaign_id, day) VALUES (%s, '2026-11-26')", (FAIDI,))
+        c.execute("""DROP TRIGGER sched_schedules_approved ON sched_schedules;
+                     ALTER TABLE sched_schedules DROP CONSTRAINT sched_schedules_campaign_fk;
+                     ALTER TABLE sched_live_daily DROP CONSTRAINT sched_live_daily_campaign_fk;
+                     ALTER TABLE sched_live_sessions DROP CONSTRAINT sched_live_sessions_campaign_fk;
+                     DROP TABLE sched_campaigns;""")
+        c.execute(m["012_approve_faidisini"])
         c.execute("""INSERT INTO sched_schedules (advertiser_id, campaign_id, campaign_name, schedule_type,
                      live_date, live_start, live_end) VALUES (%s,%s,'faidisini','once','2026-11-27','21:00','23:00')""",
                   (ADVERTISER_ID, FAIDI))
+        c.execute("INSERT INTO sched_live_daily (campaign_id, day) VALUES (%s, '2026-11-26')", (FAIDI,))
+        c.execute(m["014_scheduler_campaigns"])
+        c.execute(m["014_scheduler_campaigns"])                         # idempotent
+        rows = c.execute("SELECT campaign_id, campaign_name, state FROM sched_campaigns ORDER BY decided_at").fetchall()
+        assert rows == [(APPROVED, "tashafrh", "approved"), (NAZIFA, "nazifaiskandar", "approved"),
+                        (FAIDI, "faidisini", "approved"), (AISYAH, "AISYAH", "approved")]
+        c.execute("""INSERT INTO sched_schedules (advertiser_id, campaign_id, campaign_name, schedule_type,
+                     live_date, live_start, live_end) VALUES (%s,%s,'AISYAH','once','2026-12-08','21:00','23:00')""",
+                  (ADVERTISER_ID, AISYAH))
+
+
+# ------------------------------------------------------------------ auto-discovered affiliates
+RUNNER_H = {"Authorization": f"Bearer {RUNNER_TOKEN}"}
+NEWBIE = "1884000000000001"
+
+
+def discover(env, *items):
+    return env.post("/api/scheduler/runner/campaigns", headers=RUNNER_H, json={"campaigns": list(items)})
+
+
+def test_discovery_stores_new_campaigns_as_pending(env, device):
+    assert env.post("/api/scheduler/runner/campaigns", json={"campaigns": []}).status_code == 401
+    r = discover(env, {"campaign_id": NEWBIE, "campaign_name": "newbie", "status": "ENABLE"},
+                 {"campaign_id": "1869666392557778", "campaign_name": "ViVid HAIR Malaysia"},
+                 {"campaign_id": APPROVED, "campaign_name": "tashafrh"},
+                 {"campaign_id": "abc", "campaign_name": "x"}, {"campaign_id": "1884000000000002"})
+    assert r.status_code == 200 and r.json["new"] == ["newbie"]
+    assert discover(env, {"campaign_id": NEWBIE, "campaign_name": "newbie"}).json["new"] == []   # only once
+    with conn() as c:
+        assert c.execute("SELECT count(*) FROM sched_campaigns WHERE campaign_id = ANY(%s)",
+                         (list(PROTECTED_IDS),)).fetchone()[0] == 0
+        with pytest.raises(psycopg.errors.CheckViolation):         # the table itself refuses them too
+            c.execute("INSERT INTO sched_campaigns (campaign_id, campaign_name) VALUES ('1869665286717649', 'x')")
+    body = env.get("/api/scheduler/v1/campaigns", headers=device).json
+    assert [c["campaign_id"] for c in body["pending"]] == [NEWBIE]
+    assert NEWBIE not in [c["campaign_id"] for c in body["campaigns"]]
+    # pending: not schedulable through the API, nor straight into the DB
+    r = env.post("/api/scheduler/v1/schedules", json=payload(campaign_id=NEWBIE), headers=device)
+    assert r.status_code == 400 and "not approved" in r.json["message"]
+    with conn() as c, pytest.raises(psycopg.errors.CheckViolation):
+        c.execute("""INSERT INTO sched_schedules (advertiser_id, campaign_id, campaign_name, schedule_type,
+                     live_date, live_start, live_end) VALUES (%s,%s,'newbie','once','2026-12-08','17:00','19:00')""",
+                  (ADVERTISER_ID, NEWBIE))
+    # the runner is not told to switch it either
+    assert NEWBIE not in env.post("/api/scheduler/runner/claim", headers=RUNNER_H, json={}).json["approved"]
+
+
+def test_approve_with_one_tap(env, device):
+    discover(env, {"campaign_id": NEWBIE, "campaign_name": "newbie"})
+    url = f"/api/scheduler/v1/campaigns/{NEWBIE}/approve"
+    assert env.post(url, json={"campaign_name": "newbie"}).status_code == 401
+    assert env.post(url, json={}, headers=device).status_code == 400                  # name confirms it
+    assert env.post(url, json={"campaign_name": "other"}, headers=device).status_code == 400
+    r = env.post(url, json={"campaign_name": "newbie"}, headers=device)
+    assert r.status_code == 200 and r.json["campaign"]["state"] == "approved"
+    assert env.post(url, json={"campaign_name": "newbie"}, headers=device).status_code == 409
+    body = env.get("/api/scheduler/v1/campaigns", headers=device).json
+    assert body["pending"] == [] and body["campaigns"][-1]["campaign_id"] == NEWBIE
+    r = env.post("/api/scheduler/v1/schedules", json=payload(campaign_id=NEWBIE), headers=device)
+    assert r.status_code == 201 and r.json["schedule"]["campaign_name"] == "newbie"
+    assert env.post("/api/scheduler/runner/claim", headers=RUNNER_H, json={}).json["approved"][NEWBIE] == "newbie"
+    stats = {c["campaign_id"] for c in env.get("/api/scheduler/v1/stats", headers=device).json["campaigns"]}
+    assert NEWBIE in stats
+    assert env.post("/api/scheduler/v1/campaigns/1869666392557778/approve", headers=device,
+                    json={"campaign_name": "ViVid HAIR Malaysia"}).status_code == 400
+    assert env.post("/api/scheduler/v1/campaigns/1884999999999999/approve", headers=device,
+                    json={"campaign_name": "x"}).status_code == 404
+
+
+def test_ignore_hides_from_pending(env, device):
+    discover(env, {"campaign_id": NEWBIE, "campaign_name": "newbie"})
+    r = env.post(f"/api/scheduler/v1/campaigns/{NEWBIE}/ignore", headers=device, json={})
+    assert r.status_code == 200 and r.json["campaign"]["state"] == "ignored"
+    discover(env, {"campaign_id": NEWBIE, "campaign_name": "newbie"})                 # found again: stays ignored
+    assert env.get("/api/scheduler/v1/campaigns", headers=device).json["pending"] == []
+
+
+def test_name_mismatch_is_reported(env, device):
+    discover(env, {"campaign_id": AISYAH, "campaign_name": "aisyah_live"})
+    c = [x for x in env.get("/api/scheduler/v1/campaigns", headers=device).json["campaigns"]
+         if x["campaign_id"] == AISYAH][0]
+    assert c["campaign_name"] == "AISYAH" and c["tiktok_name"] == "aisyah_live" and c["name_mismatch"] is True
+
+
+def test_runner_discovers_campaigns_read_only():
+    class ListTikTok(FakeTikTok):
+        def __call__(self, method, url, data=None, headers=None, form=False):
+            if data.get("method") == "tools/call" and "campaign_ids" not in data["params"]["arguments"].get("filtering", {"x": 1}):
+                self.calls.append((data["params"]["name"], data["params"]["arguments"]))
+                items = [{"campaign_id": NEWBIE, "campaign_name": "newbie", "operation_status": "ENABLE"},
+                         {"campaign_id": "1869666392557778", "campaign_name": "ViVid HAIR Malaysia"},
+                         {"campaign_id": "1884000000000009", "campaign_name": "gone", "secondary_status": "CAMPAIGN_STATUS_DELETE"},
+                         {"campaign_id": "1884000000000008", "campaign_name": "prod", "gmv_max_promotion_type": "PRODUCT_GMV_MAX"}]
+                res = {"content": [{"type": "text", "text": json.dumps({"code": 0, "data": {"list": items}})}]}
+                body = "event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": data["id"], "result": res}) + "\n\n"
+                return 200, {"Mcp-Session-Id": "sess"}, body
+            return super().__call__(method, url, data, headers, form)
+    tk, p = ListTikTok(), FakePortal([], live=True)
+    assert runner.run(p, armed_env=True, run_id="t", http=tk) == 0
+    assert tk.writes() == []
+    assert p.discovered == [{"campaigns": [{"campaign_id": NEWBIE, "campaign_name": "newbie", "status": "ENABLE"}]}]
+
+
+def test_runner_uses_portal_approved_list():
+    """A campaign approved in the app (not in code) can be switched; one the portal dropped cannot."""
+    class P(FakePortal):
+        def post(self, path, body):
+            if path.endswith("/claim"):
+                return 200, {"live_enabled": True, "operations": self.ops, "approved": {NEWBIE: "newbie"}}
+            return super().post(path, body)
+    camp = {"campaign_id": NEWBIE, "campaign_name": "newbie", "advertiser_id": ADVERTISER_ID,
+            "operation_status": "DISABLE"}
+    tk, p = FakeTikTok(campaign=camp), P([op("ENABLE", campaign_id=NEWBIE, campaign_name="newbie")])
+    runner.run(p, armed_env=True, run_id="t", http=tk)
+    assert p.reports[0]["status"] == "succeeded"
+    tk, p = FakeTikTok(), P([op("ENABLE")])                           # tashafrh not in the portal's list
+    runner.run(p, armed_env=True, run_id="t", http=tk)
+    assert p.reports[0]["status"] == "rejected"
