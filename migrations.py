@@ -320,4 +320,59 @@ MIGRATIONS = [
         );
         CREATE INDEX IF NOT EXISTS sched_live_sessions_started ON sched_live_sessions (started_at);
     """),
+    # Approved affiliates move from code into the database. The scheduler run reports every
+    # LIVE GMV Max campaign it finds; unknown ones are stored as 'pending' and only an Approve
+    # tap in the app makes them schedulable. The three ViVid HAIR campaigns can never be
+    # stored at all. Schedules, daily figures and LIVE sessions are tied to this table.
+    ("014_scheduler_campaigns", """
+        CREATE TABLE IF NOT EXISTS sched_campaigns (
+            campaign_id TEXT PRIMARY KEY CHECK (campaign_id ~ '^[0-9]{6,25}$'
+                AND campaign_id NOT IN ('1869666392557778', '1869665454413026', '1869665286717649')),
+            campaign_name TEXT NOT NULL CHECK (length(campaign_name) BETWEEN 1 AND 200),
+            advertiser_id TEXT NOT NULL DEFAULT '7657848009081946119'
+                CHECK (advertiser_id = '7657848009081946119'),
+            state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('approved', 'pending', 'ignored')),
+            tiktok_name TEXT NOT NULL DEFAULT '',
+            tiktok_status TEXT NOT NULL DEFAULT '',
+            discovered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            seen_at TIMESTAMPTZ,
+            decided_at TIMESTAMPTZ,
+            UNIQUE (campaign_id, campaign_name)
+        );
+        INSERT INTO sched_campaigns (campaign_id, campaign_name, state, decided_at) VALUES
+            ('1881634554090609', 'tashafrh', 'approved', '2026-11-15T00:00:00Z'),
+            ('1882182698757202', 'nazifaiskandar', 'approved', '2026-11-18T00:00:00Z'),
+            ('1882889601684577', 'faidisini', 'approved', '2026-11-26T00:00:00Z'),
+            ('1883874878837938', 'AISYAH', 'approved', '2026-12-07T00:00:00Z')
+        ON CONFLICT (campaign_id) DO NOTHING;
+
+        CREATE OR REPLACE FUNCTION sched_require_approved() RETURNS trigger AS $f$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM sched_campaigns c WHERE c.campaign_id = NEW.campaign_id
+                           AND c.campaign_name = NEW.campaign_name AND c.state = 'approved') THEN
+                RAISE EXCEPTION 'campaign % (%) is not approved', NEW.campaign_id, NEW.campaign_name
+                    USING ERRCODE = 'check_violation';
+            END IF;
+            RETURN NEW;
+        END $f$ LANGUAGE plpgsql;
+        DROP TRIGGER IF EXISTS sched_schedules_approved ON sched_schedules;
+        CREATE TRIGGER sched_schedules_approved BEFORE INSERT OR UPDATE OF campaign_id, campaign_name
+            ON sched_schedules FOR EACH ROW EXECUTE FUNCTION sched_require_approved();
+
+        ALTER TABLE sched_schedules DROP CONSTRAINT IF EXISTS sched_only_approved;
+        ALTER TABLE sched_schedules ADD CONSTRAINT sched_only_approved
+            CHECK (advertiser_id = '7657848009081946119');
+        ALTER TABLE sched_schedules DROP CONSTRAINT IF EXISTS sched_schedules_campaign_fk;
+        ALTER TABLE sched_schedules ADD CONSTRAINT sched_schedules_campaign_fk
+            FOREIGN KEY (campaign_id, campaign_name) REFERENCES sched_campaigns (campaign_id, campaign_name);
+
+        ALTER TABLE sched_live_daily DROP CONSTRAINT IF EXISTS sched_live_daily_campaign_id_check;
+        ALTER TABLE sched_live_daily DROP CONSTRAINT IF EXISTS sched_live_daily_campaign_fk;
+        ALTER TABLE sched_live_daily ADD CONSTRAINT sched_live_daily_campaign_fk
+            FOREIGN KEY (campaign_id) REFERENCES sched_campaigns (campaign_id);
+        ALTER TABLE sched_live_sessions DROP CONSTRAINT IF EXISTS sched_live_sessions_campaign_id_check;
+        ALTER TABLE sched_live_sessions DROP CONSTRAINT IF EXISTS sched_live_sessions_campaign_fk;
+        ALTER TABLE sched_live_sessions ADD CONSTRAINT sched_live_sessions_campaign_fk
+            FOREIGN KEY (campaign_id) REFERENCES sched_campaigns (campaign_id);
+    """),
 ]
