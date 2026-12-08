@@ -76,7 +76,10 @@ def operations(sched, now_utc):
                                    parse_hhmm(sched["live_end"]), int(sched["lead_minutes"]))
         if since and end_at <= since:
             continue
-        base = f"s{sched['id']}-{occ.isoformat()}"
+        # The window's own times are part of the id, so a schedule edited to a new time on the
+        # same day gets fresh operations instead of being treated as already done.
+        base = (f"s{sched['id']}-{occ.isoformat()}-{enable_at.astimezone(MYT):%H%M}"
+                f"-{end_at.astimezone(MYT):%H%M}")
         ops.append(Op(f"{base}-ENABLE", sched["id"], occ, "ENABLE", enable_at, end_at, enable_at, end_at))
         ops.append(Op(f"{base}-DISABLE", sched["id"], occ, "DISABLE", end_at,
                       end_at + DISABLE_GRACE, enable_at, end_at))
