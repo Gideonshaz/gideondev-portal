@@ -239,6 +239,19 @@ def test_overlap_keeps_campaign_on(env):
         assert c.execute("SELECT count(*) FROM sched_executions WHERE status='skipped_overlap'").fetchone()[0] == 1
 
 
+
+def test_overlap_other_campaign_does_not_block_off(env):
+    add_schedule(live_start=time(17, 0), live_end=time(19, 0))
+    with conn() as c:
+        c.execute("""INSERT INTO sched_schedules (advertiser_id, campaign_id, campaign_name, schedule_type,
+                live_date, weekdays, live_start, live_end, lead_minutes, active, effective_from, created_at)
+                VALUES (%s,'1882889601684577','faidisini','once','2026-11-20','{}','18:30','21:00',0,true,
+                '2026-11-01','2026-11-01')""", (ADVERTISER_ID,))
+    ops = claim(utc(2026, 11, 20, 19, 5))
+    assert any(o["operation"] == "DISABLE" for o in ops)
+    with conn() as c:
+        assert c.execute("SELECT count(*) FROM sched_executions WHERE status='skipped_overlap'").fetchone()[0] == 0
+
 def test_deactivated_mid_live_still_turns_off(env):
     sid = add_schedule()
     op = claim(utc(2026, 11, 20, 16, 55))[0]
