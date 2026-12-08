@@ -509,6 +509,7 @@ def claim_due(conn, now, run_id):
             continue
         if op.operation == "DISABLE":
             overlap = any(o.operation == "ENABLE" and o.operation_id.rsplit("-", 1)[0] != op.operation_id.rsplit("-", 1)[0]
+                          and _s["campaign_id"] == s["campaign_id"]
                           and ls and timing.window_open(o, now) for _s, o, ls in ops_all)
             if overlap and not existing:
                 conn.execute("""INSERT INTO sched_executions (operation_id, schedule_id, campaign_id, operation,
