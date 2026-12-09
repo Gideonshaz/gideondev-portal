@@ -1,249 +1,311 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}{{ p.name }} · GideonDev Portal{% endblock %}
 {% block body %}
-<a class="pill" href="{{ url_for('projects_list') }}">&larr; All projects</a>
-<h1>{{ p.name }} <span class="muted">{{ p.slug }}</span></h1>
-<p class="sub">{{ "Shown on the public list" if p.is_public else "Private project" }}</p>
+{% set live_gh = gh|rejectattr('removed_at')|list %}
+{% set ver = gh_latest.version if gh_latest else (latest.version if latest else "") %}
+{% set ver_date = (gh_latest.published_at if gh_latest else (latest.created_at if latest else none)) %}
+{% set is_active = (releases|length > 0) or (live_gh|length > 0) or (all_licenses|length > 0) %}
+<div class="gd-crumb"><a href="{{ url_for('projects_list') }}">Projects</a> &rsaquo; {{ p.name }}</div>
 
-<nav class="tabs" aria-label="Project sections">
-  {% for k, label in [("overview","Overview"),("releases","Releases"),("keys","License keys"),("settings","Settings")] %}<a class="{{ 'on' if tab == k }}" data-tab="{{ k }}" href="{{ url_for('project_page', slug=p.slug, tab=k) }}">{{ label }}</a>{% endfor %}
+<section class="gd-banner">
+  <div class="gd-art art-{{ art }}"></div>
+  {% if image %}<img class="gd-photo" src="{{ url_for('static', filename=image) }}" alt="">{% endif %}
+  <div class="gd-shade"></div>
+  <div class="gd-pbody">
+    <span class="gd-picon">{{ initials }}</span>
+    <div>
+      <h1>{{ p.name }}</h1>
+      <p class="gd-tag">{{ p.description or "No description yet. Add one in Settings, Project details." }}</p>
+      <div class="gd-chips">
+        <span class="gd-badge{{ '' if is_active else ' mute' }}">{{ "Active" if is_active else "New" }}</span>
+        {% if ver %}<span class="gd-badge mute">v{{ ver }}</span>{% endif %}
+        {% if all_licenses %}<span class="gd-badge info">Licensed</span>{% endif %}
+        <span class="gd-badge mute">{{ "Public" if p.is_public else "Private" }}</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<nav class="gd-tabs" aria-label="Project sections">
+  {% for k, label, ic in [("overview","Overview","home"),("releases","Releases","box"),("keys","License Keys","key"),("devices","Devices","monitor"),("settings","Settings","gear")] %}<a class="{{ 'on' if tab == k }}" href="{{ url_for('project_page', slug=p.slug, tab=k) }}">{{ icon(ic) }}{{ label }}</a>{% endfor %}
 </nav>
 
-<div class="tabpane{{ ' active' if tab == 'overview' }}" data-tab="overview">
-<div class="stats pstats">
-  <div class="stat"><b>{{ stats.active }}</b><span>Active keys</span></div>
-  <div class="stat"><b>{{ stats.unused }}</b><span>Unused keys</span></div>
-  <div class="stat"><b>{{ stats.devices }}</b><span>Activated devices</span></div>
-  <div class="stat"><b>{{ gh_latest.version if gh_latest else (latest.version if latest else "—") }}</b><span>Latest release</span></div>
+{# ================= OVERVIEW ================= #}
+{% if tab == "overview" %}
+<div class="gd-stat4">
+  <div class="gd-stat"><span class="gd-sico">{{ icon('rocket') }}</span><div><small>Latest Release</small><b>{{ ("v" ~ ver) if ver else "—" }}</b><span>{{ ("Released " ~ ver_date.strftime("%b %-d, %Y")) if ver_date else "No releases yet" }}</span></div></div>
+  <div class="gd-stat"><span class="gd-sico green">{{ icon('key') }}</span><div><small>License Keys</small><b>{{ stats.total }}</b><span>{{ stats.active }} active · {{ stats.total - stats.active }} inactive</span></div></div>
+  <div class="gd-stat"><span class="gd-sico purple">{{ icon('monitor') }}</span><div><small>Activated Devices</small><b>{{ stats.devices }}</b><span>Across {{ all_licenses|selectattr('devices')|list|length }} license key{{ "" if (all_licenses|selectattr('devices')|list|length) == 1 else "s" }}</span></div></div>
+  <div class="gd-stat"><span class="gd-sico green">{{ icon('users') }}</span><div><small>Project Status</small><b>{{ "Active" if is_active else "New" }}</b><span>{{ "GitHub connected" if p.github_repo else "Not on GitHub" }} · {{ "Public" if p.is_public else "Private" }}</span></div></div>
 </div>
 
+<div class="gd-grid2">
+  <section class="gd-panel">
+    <div class="gd-phd"><h3>{{ icon('box') }}Recent Releases</h3><a href="{{ url_for('project_page', slug=p.slug, tab='releases') }}">View All &rarr;</a></div>
+    {% for r in (live_gh[:3] if live_gh else releases[:3]) %}
+    <div class="gd-li"><span class="gd-ver">{{ r.version }}</span>
+      <div class="gd-grow"><span class="gd-badge{{ ' warn' if r.prerelease else '' }}">{{ "prerelease" if r.prerelease else ("latest" if loop.first else "stable") }}</span> <small>{{ (r.published_at or r.created_at).strftime("%b %-d, %Y") if (r.published_at or r.created_at) else "" }}</small>
+        <span class="gd-note">{{ ((r.body or r.notes or "").strip().split("\n")[0])[:110] }}</span></div></div>
+    {% else %}<div class="gd-li"><small>No releases yet.</small></div>{% endfor %}
+  </section>
+  <section class="gd-panel">
+    <div class="gd-phd"><h3>{{ icon('key') }}License Keys</h3><a href="{{ url_for('project_page', slug=p.slug, tab='keys') }}">View All &rarr;</a></div>
+    {% for l in all_licenses[:3] %}
+    <div class="gd-li"><div class="gd-grow gd-keycell">{% if l.key %}<code class="gd-code">{{ l.key[:22] }}…</code>{% else %}<small>can't display this key</small>{% endif %}</div>
+      <span class="gd-badge{{ '' if l.status == 'active' else (' bad' if l.status in ('revoked','expired') else ' info') }}">{{ l.status }}</span>
+      <span class="gd-muted">{{ icon('monitor') }} {{ l.devices|length }}</span></div>
+    {% else %}<div class="gd-li"><small>No keys yet.</small></div>{% endfor %}
+  </section>
+</div>
 
-<section class="card" id="github">
-  <details class="msec" open><summary><h2>GitHub integration</h2></summary>
-  {% if p.github_repo %}
-    <p><b>{{ p.github_repo }}</b>{% if p.github_tag_prefix %} <span class="tag">tags starting “{{ p.github_tag_prefix }}”</span>{% endif %}
-      {% if p.gh_sync_ok %}<span class="tag good">connected</span>{% elif p.gh_sync_ok == false %}<span class="tag bad">sync failed</span>{% else %}<span class="tag">not synced yet</span>{% endif %}</p>
-    <p class="muted">Last sync: {{ p.gh_last_sync_at.strftime("%d %b %Y, %H:%M UTC") if p.gh_last_sync_at else "never" }}{% if p.gh_sync_message %} · {{ p.gh_sync_message }}{% endif %}</p>
-    <form method="post" action="{{ url_for('project_github_sync', slug=p.slug) }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button>Sync now</button>
-    </form>
+<div class="gd-grid2">
+  <section class="gd-panel">
+    <div class="gd-phd"><h3>{{ icon('monitor') }}Activated Devices</h3><a href="{{ url_for('project_page', slug=p.slug, tab='devices') }}">View All &rarr;</a></div>
+    {% for d in device_rows[:3] %}
+    <div class="gd-li"><span class="gd-rico">{{ icon('monitor') }}</span><div class="gd-grow"><b>{{ d.name or "Unnamed key" }}</b><br><small>{{ d.id }} · {{ d.seen.strftime("%b %-d, %H:%M") }}</small></div>
+      <span class="gd-badge{{ '' if d.status == 'active' else ' bad' }}">{{ d.status }}</span></div>
+    {% else %}<div class="gd-li"><small>No devices have activated yet.</small></div>{% endfor %}
+  </section>
+  <section class="gd-panel">
+    <div class="gd-phd"><h3>{{ icon('info') }}Project Information</h3></div>
+    <div class="gd-info">{{ icon('link') }}<span>Repository</span><span>{% if p.github_repo %}<a href="https://github.com/{{ p.github_repo }}" rel="noopener noreferrer">github.com/{{ p.github_repo }}</a>{% elif p.repo_url %}<a href="{{ p.repo_url }}" rel="noopener noreferrer">{{ p.repo_url }}</a>{% else %}<span class="gd-muted">Not set</span>{% endif %}</span></div>
+    <div class="gd-info">{{ icon('shield') }}<span>Visibility</span><span>{{ "Shown on the public list" if p.is_public else "Private" }}</span></div>
+    <div class="gd-info">{{ icon('box') }}<span>Slug</span><span><code class="gd-code">{{ p.slug }}</code></span></div>
+    <div class="gd-info">{{ icon('rocket') }}<span>Releases from</span><span>{{ "GitHub" if p.github_repo else "Portal" }}</span></div>
+    <div class="gd-info">{{ icon('clock') }}<span>Last GitHub sync</span><span>{{ p.gh_last_sync_at.strftime("%b %-d, %Y %H:%M UTC") if p.gh_last_sync_at else "Never" }}</span></div>
+  </section>
+</div>
+
+{# ================= RELEASES ================= #}
+{% elif tab == "releases" %}
+<div class="gd-stat4">
+  <div class="gd-stat"><span class="gd-sico">{{ icon('rocket') }}</span><div><small>Latest stable</small><b>{{ ("v" ~ ver) if ver else "—" }}</b><span>{{ ver_date.strftime("%b %-d, %Y") if ver_date else "No releases yet" }}</span></div></div>
+  <div class="gd-stat"><span class="gd-sico purple">{{ icon('box') }}</span><div><small>Newer prerelease</small><b>{{ ("v" ~ gh_pre.version) if gh_pre else "—" }}</b><span>{{ "Test build" if gh_pre else "None right now" }}</span></div></div>
+  <div class="gd-stat"><span class="gd-sico green">{{ icon('activity') }}</span><div><small>Releases</small><b>{{ live_gh|length if live_gh else releases|length }}</b><span>{{ "From GitHub" if live_gh else "From the portal" }}</span></div></div>
+</div>
+{% if gh_draft %}
+<section class="gd-panel"><div class="gd-li"><span class="gd-rico">{{ icon('rocket') }}</span><div class="gd-grow"><b>Draft {{ gh_draft.tag }} in progress</b><br><small>{{ "Ready to publish" if draft_ready else "Waiting for files" }}</small></div>
+  <a class="gd-btn" href="{{ url_for('project_page', slug=p.slug, tab='settings', open='release') }}">Continue</a></div></section>
+{% endif %}
+<section class="gd-panel">
+  <div class="gd-phd"><h3>{{ icon('box') }}{% if gh %}GitHub release history ({{ live_gh|length }}){% else %}Release history ({{ releases|length }}){% endif %}</h3></div>
+  {% if p.github_repo and p.gh_sync_message %}<div class="gd-li"><small class="gd-muted">{{ p.github_repo }} · {{ p.gh_sync_message }}</small></div>{% endif %}
+  {% for g in gh %}
+  <div class="gd-li{{ ' dim' if g.removed_at }}"><span class="gd-ver">{{ g.version }}</span>
+    <div class="gd-grow">
+      {% if g.removed_at %}<span class="gd-badge bad">removed from GitHub</span>{% elif gh_latest and g.tag == gh_latest.tag %}<span class="gd-badge">latest</span>{% elif g.prerelease %}<span class="gd-badge warn">prerelease</span>{% else %}<span class="gd-badge mute">stable</span>{% endif %}
+      <small>{{ g.published_at.strftime("%b %-d, %Y") if g.published_at else "" }}{% if g.assets %} · {{ g.assets|length }} file{{ "" if g.assets|length == 1 else "s" }}{% endif %}</small>
+      {% if g.body %}<div class="gd-notefull">{{ g.body }}</div>{% else %}<div class="gd-muted">No release notes.</div>{% endif %}
+    </div>
+    {% if g.html_url %}<a class="gd-ghost" href="{{ g.html_url }}" rel="noopener noreferrer">GitHub {{ icon('arrow') }}</a>{% endif %}
+  </div>
   {% else %}
-    <p class="muted">Not connected. Link this project to a GitHub repository to import its release history. Read-only: nothing is changed on GitHub.</p>
-  {% endif %}
-  {% if not gh_connected %}<p class="flash">GitHub isn't connected yet. <a href="{{ url_for('github_page') }}">Connect GitHub</a> once, then pick the repository here.</p>
-  {% elif p.gh_sync_ok == false %}<p class="muted">If the connection broke, <a href="{{ url_for('github_page') }}">check the GitHub connection</a>.</p>{% endif %}
-  <details{% if not p.github_repo %} open{% endif %}>
-    <summary>{{ "Change repository" if p.github_repo else "Connect a repository" }}</summary>
-    <form method="post" action="{{ url_for('project_github', slug=p.slug) }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <div class="row">
-        <label>Repository <input name="github_repo" value="{{ p.github_repo }}" maxlength="140" placeholder="Gideonshaz/HY-Enhance-Studio"></label>
-        <label>Tag prefix (optional) <input name="github_tag_prefix" value="{{ p.github_tag_prefix }}" maxlength="40" placeholder="only if apps share a repo"></label>
-      </div>
-      <button class="ghost">{{ "Save" if p.github_repo else "Connect & import" }}</button>
-      {% if p.github_repo %}<p class="muted">Clear the repository field and save to disconnect. Imported history stays.</p>{% endif %}
-    </form>
-  </details>
-</details>
+    {% for r in releases %}
+    <div class="gd-li{{ ' dim' if r.yanked }}"><span class="gd-ver">{{ r.version }}</span><div class="gd-grow"><span class="gd-badge mute">{{ r.channel }}</span>{% if r.yanked %} <span class="gd-badge bad">withdrawn</span>{% endif %}<small> {{ r.created_at.strftime("%b %-d, %Y") }}</small>{% if r.notes %}<div class="gd-notefull">{{ r.notes }}</div>{% endif %}</div></div>
+    {% else %}<div class="gd-li"><small>No releases yet. Push a release on GitHub and it shows up here after a sync (Settings, GitHub connection).</small></div>{% endfor %}
+  {% endfor %}
 </section>
-</div>
 
-<div class="tabpane{{ ' active' if tab == 'releases' }}" data-tab="releases">
+{# ================= LICENSE KEYS ================= #}
+{% elif tab == "keys" %}
+<section class="gd-panel">
+  <div class="gd-phd"><h3>{{ icon('key') }}License Keys <span class="gd-muted">· {{ stats.active }} active · {{ stats.unused }} unused</span></h3>
+    <span class="gd-hint">New keys: <a href="{{ url_for('project_page', slug=p.slug, tab='settings', open='key') }}">Settings &rsaquo; Generate license key</a></span></div>
+  <form method="get" action="{{ url_for('project_page', slug=p.slug) }}" class="gd-toolbar">
+    <input type="hidden" name="tab" value="keys">
+    {% if status_filter %}<input type="hidden" name="status" value="{{ status_filter }}">{% endif %}
+    <input type="search" name="q" value="{{ q }}" maxlength="80" placeholder="Search name or key" aria-label="Search">
+    <div class="gd-pills">
+      {% for s, label in [("","All"),("active","Active"),("unused","Unused"),("expired","Expired"),("revoked","Revoked")] %}<a class="{{ 'on' if status_filter == s }}" href="{{ url_for('project_page', slug=p.slug, tab='keys', status=s or none, q=q or none) }}">{{ label }}</a>{% endfor %}
+    </div>
+  </form>
+  <div class="gd-scroll"><table class="gd-table">
+    <thead><tr><th>Name</th><th>Key</th><th>Term</th><th>Status</th><th>Devices</th><th></th></tr></thead>
+    <tbody>
+    {% for l in licenses %}
+      <tr>
+        <td><b>{{ l.assigned_to or "—" }}</b>{% if l.created_by and l.created_by != "owner" %}<br><small class="gd-muted">made by {{ l.created_by }}</small>{% endif %}</td>
+        <td>{% if l.key %}<div class="gd-keycell"><code class="gd-code">{{ l.key }}</code><button type="button" class="gd-copy" data-copy="{{ l.key }}" title="Copy key" aria-label="Copy key">{{ icon('copy') }}</button></div>{% else %}<span class="gd-muted">can't display this key</span>{% endif %}</td>
+        <td>{{ l.duration }}</td>
+        <td>{% if l.status == "revoked" %}<span class="gd-badge bad">revoked</span>
+          {% elif l.status == "expired" %}<span class="gd-badge warn">expired</span><br><small class="gd-muted">{{ l.expires_at.strftime("%Y-%m-%d") }}</small>
+          {% elif l.status == "active" %}<span class="gd-badge">active</span><br><small class="gd-muted">{{ l.left }} · until {{ l.expires_at.strftime("%Y-%m-%d") }}</small>
+          {% else %}<span class="gd-badge info">unused</span>{% endif %}</td>
+        <td>{{ l.devices|length }}/{{ l.max_devices }}</td>
+        <td>
+          <details class="gd-menu"><summary aria-label="Actions for this key">{{ icon('dots') }}</summary>
+            <div class="gd-menupop">
+              <form method="post" action="{{ url_for('license_name', license_id=l.id) }}">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <span class="gd-mlabel">Name</span>
+                <input name="assigned_to" value="{{ l.assigned_to }}" maxlength="80" placeholder="No name yet" aria-label="Name">
+                <button class="gd-btn small">Save name</button>
+              </form>
+              <form method="post" action="{{ url_for('license_reset', license_id=l.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-ghost small">Reset devices</button></form>
+              {% if not l.revoked_at %}<form method="post" action="{{ url_for('license_revoke', license_id=l.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-danger small">Revoke key</button></form>{% endif %}
+            </div>
+          </details>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="gd-muted">{{ "No keys match." if (q or status_filter) else "No keys yet." }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
 
-{% if p.github_repo %}
-<section class="card" id="newrelease">
-  <details class="msec" open><summary><h2>Create new release</h2></summary>
-  {% if not gh_draft %}
-  <p class="muted">Step 1 of 3. Creates a <b>draft</b> on GitHub. Drafts are invisible to the installed apps' updaters.</p>
+{# ================= DEVICES ================= #}
+{% elif tab == "devices" %}
+<section class="gd-panel">
+  <div class="gd-phd"><h3>{{ icon('monitor') }}Activated Devices <span class="gd-muted">· {{ device_rows|length }}</span></h3></div>
+  <div class="gd-scroll"><table class="gd-table">
+    <thead><tr><th>Device</th><th>Assigned to</th><th>Last seen</th><th>Key status</th><th></th></tr></thead>
+    <tbody>
+    {% for d in device_rows %}
+      <tr>
+        <td><code class="gd-code">{{ d.id }}</code></td>
+        <td><b>{{ d.name or "Unnamed key" }}</b></td>
+        <td>{{ d.seen.strftime("%b %-d, %Y %H:%M") }}</td>
+        <td><span class="gd-badge{{ '' if d.status == 'active' else ' bad' }}">{{ d.status }}</span></td>
+        <td><details class="gd-menu"><summary aria-label="Actions for this device">{{ icon('dots') }}</summary>
+          <div class="gd-menupop"><form method="post" action="{{ url_for('license_reset', license_id=d.license_id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-ghost small">Reset this key's devices</button></form></div></details></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="gd-muted">No devices have activated yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+{# ================= SETTINGS ================= #}
+{% elif tab == "settings" %}
+<section class="gd-panel">
+  <div class="gd-phd"><h3>{{ icon('gear') }}{{ p.name }} settings</h3></div>
+  <div class="gd-rows">
+    <button type="button" class="gd-row" data-open="dlg-key"><span class="gd-rico">{{ icon('key') }}</span><span class="gd-rtxt"><b>Generate license key</b><small>Create a key for a person or a device</small></span>{{ icon('arrow') }}</button>
+    <button type="button" class="gd-row" data-open="dlg-release"><span class="gd-rico">{{ icon('rocket') }}</span><span class="gd-rtxt"><b>Create release</b><small>{{ "Draft " ~ gh_draft.tag ~ " in progress" if gh_draft else "Make a draft release on GitHub" }}</small></span>{{ icon('arrow') }}</button>
+    <button type="button" class="gd-row" data-open="dlg-github"><span class="gd-rico">{{ icon('link') }}</span><span class="gd-rtxt"><b>GitHub connection</b><small>{{ p.github_repo if p.github_repo else "Not connected to a repository" }}{% if p.github_repo %} · last sync {{ p.gh_last_sync_at.strftime("%b %-d, %H:%M UTC") if p.gh_last_sync_at else "never" }}{% endif %}</small></span>{% if p.github_repo %}<span class="gd-badge{{ '' if p.gh_sync_ok else (' bad' if p.gh_sync_ok == false else ' mute') }} gd-state">{{ "connected" if p.gh_sync_ok else ("sync failed" if p.gh_sync_ok == false else "not synced") }}</span>{% endif %}{{ icon('arrow') }}</button>
+    <button type="button" class="gd-row" data-open="dlg-details"><span class="gd-rico">{{ icon('edit') }}</span><span class="gd-rtxt"><b>Project details</b><small>Name, description, repository link, public listing</small></span>{{ icon('arrow') }}</button>
+    <button type="button" class="gd-row" data-open="dlg-portal"><span class="gd-rico">{{ icon('box') }}</span><span class="gd-rtxt"><b>Portal-managed releases</b><small>Advanced. Your apps update from GitHub, so you rarely need this</small></span>{{ icon('arrow') }}</button>
+  </div>
+</section>
+
+<dialog class="gd-dialog" id="dlg-key"{% if open_dialog == "key" %} data-autoopen{% endif %}>
+  <div class="gd-dhead"><h3>{{ icon('key') }}Generate license key</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
+  <p class="gd-dsub">For {{ p.name }}. The new key appears on the License Keys tab.</p>
+  <form method="post" action="{{ url_for('license_generate', slug=p.slug) }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Name <input name="assigned_to" maxlength="80" placeholder="Whose key is this?"></label>
+    <div class="row">
+      <label>Duration <select name="duration">{% for d in durations %}<option>{{ d }}</option>{% endfor %}</select></label>
+      <label>Devices <input name="max_devices" type="number" min="1" max="50" value="1"></label>
+    </div>
+    <div class="gd-actions"><button class="gd-btn">Generate key</button><button type="button" class="gd-ghost" data-close>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog class="gd-dialog gd-wide" id="dlg-release"{% if open_dialog == "release" %} data-autoopen{% endif %}>
+  <div class="gd-dhead"><h3>{{ icon('rocket') }}Create release</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
+  {% if not p.github_repo %}
+  <p class="gd-dsub">Connect a GitHub repository first (GitHub connection), then you can create releases here.</p>
+  {% elif not gh_draft %}
+  <p class="gd-dsub">Step 1 of 3. Creates a <b>draft</b> on GitHub. Drafts are invisible to the installed apps' updaters.</p>
   <form method="post" action="{{ url_for('github_draft_create', slug=p.slug) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>Version <input name="version" required maxlength="40" placeholder="{{ 'newer than ' + gh_latest.version if gh_latest else '1.0.0' }}"></label>
     <label>Release notes <textarea name="notes" rows="6" maxlength="20000"></textarea></label>
     <label class="check"><input type="checkbox" name="prerelease"> Prerelease (test build)</label>
-    <button>Create draft on GitHub</button>
+    <div class="gd-actions"><button class="gd-btn">Create draft on GitHub</button><button type="button" class="gd-ghost" data-close>Cancel</button></div>
   </form>
   {% else %}
-  <p><b>Draft {{ gh_draft.tag }}</b> {% if gh_draft.prerelease %}<span class="tag warn">prerelease</span>{% endif %}
-    {% if draft_ready %}<span class="tag good">ready to publish</span>{% else %}<span class="tag">waiting for files</span>{% endif %}</p>
-  <h3>Step 2 · Upload the files from GD</h3>
+  <p class="gd-ok"><b>Draft {{ gh_draft.tag }}</b> {% if gh_draft.prerelease %}<span class="gd-badge warn">prerelease</span>{% endif %}
+    {% if draft_ready %}<span class="gd-badge">ready to publish</span>{% else %}<span class="gd-badge mute">waiting for files</span>{% endif %}</p>
+  <h4>Step 2 · Upload the files from your office PC</h4>
   <p class="muted">Package with your script as usual, then upload into this draft (it will not publish):</p>
   <div class="notes">.\Publish-Update.ps1 -Version {{ gh_draft.version }}
 .\Upload-ToDraft.ps1 -ReleaseId {{ gh_draft.gh_id }} -ReleaseDirectory .\VelopackReleases_{{ gh_draft.version }}</div>
-  <h3>Step 3 · Verify and publish</h3>
+  <h4>Step 3 · Verify and publish</h4>
   {% if gh_draft.checks %}
   <ul class="assets">{% for c in gh_draft.checks %}<li><span>{{ "✓" if c[1] else "✗" }} {{ c[0] }}</span><span class="{{ 'muted' if c[1] else 'bad' }}">{{ c[2] }}</span></li>{% endfor %}</ul>
   {% else %}<p class="muted">Not checked yet.</p>{% endif %}
   {% if gh_draft.last_error %}<p class="flash">{{ gh_draft.last_error }}</p>{% endif %}
-  <div class="row">
-    <form method="post" action="{{ url_for('github_draft_check', slug=p.slug) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Check files</button></form>
-    <form method="post" action="{{ url_for('github_draft_publish', slug=p.slug) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button{% if not draft_ready %} disabled{% endif %}>Publish {{ gh_draft.tag }}</button></form>
+  <div class="gd-actions">
+    <form method="post" action="{{ url_for('github_draft_check', slug=p.slug) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-ghost">Check files</button></form>
+    <form method="post" action="{{ url_for('github_draft_publish', slug=p.slug) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-btn"{% if not draft_ready %} disabled{% endif %}>Publish {{ gh_draft.tag }}</button></form>
+    <form method="post" action="{{ url_for('github_draft_discard', slug=p.slug) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-danger">Discard draft</button></form>
   </div>
-  <form method="post" action="{{ url_for('github_draft_discard', slug=p.slug) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Discard draft</button></form>
   {% endif %}
-</details>
-</section>
-{% endif %}
+</dialog>
 
-<section class="card" id="releases">
-  <details class="msec" open><summary><h2>Releases &amp; updates</h2>{% if gh %}<span class="sumline">Latest {{ gh_latest.version if gh_latest else "—" }}{% if gh_pre %} · prerelease {{ gh_pre.version }}{% endif %}</span>{% endif %}</summary>
-  {% if gh %}
-  <div class="pstats ghsum">
-    <div class="stat"><b>{{ gh_latest.version if gh_latest else "—" }}</b><span>Latest stable{% if gh_latest and gh_latest.published_at %} · {{ gh_latest.published_at.strftime("%d %b %Y") }}{% endif %}</span></div>
-    <div class="stat"><b>{{ gh_pre.version if gh_pre else "—" }}</b><span>Newer prerelease</span></div>
-  </div>
-  <details class="sub" open><summary>GitHub release history ({{ gh|length }})</summary>
-  {% for g in gh %}
-  <details class="rel{{ ' dim' if g.removed_at }}">
-    <summary>
-      <b>{{ g.version }}</b>
-      {% if g.removed_at %}<span class="tag bad">removed from GitHub</span>
-      {% elif gh_latest and g.tag == gh_latest.tag %}<span class="tag good">latest</span>{% endif %}
-      {% if g.prerelease %}<span class="tag warn">prerelease</span>{% endif %}
-      {% if g.version in portal_versions %}<span class="tag">also in portal list</span>{% endif %}
-      <span class="muted">{{ g.published_at.strftime("%d %b %Y") if g.published_at else "" }}</span>
-    </summary>
-    <p class="muted">{{ g.name or g.tag }} · tag <code>{{ g.tag }}</code>{% if g.html_url %} · <a href="{{ g.html_url }}" rel="noopener noreferrer">open on GitHub</a>{% endif %}</p>
-    {% if g.body %}<div class="notes">{{ g.body }}</div>{% else %}<p class="muted">No release notes on GitHub.</p>{% endif %}
-    {% if g.assets %}
-    <ul class="assets">
-      {% for a in g.assets %}<li><span>{{ a.name }}</span><span class="muted">{{ "%.1f MB"|format(a.size / 1048576) if a.size >= 1048576 else "%d KB"|format((a.size / 1024)|round(0, "ceil")) }}</span></li>{% endfor %}
-    </ul>
-    {% endif %}
-  </details>
-  {% endfor %}
-  </details>
+<dialog class="gd-dialog" id="dlg-github"{% if open_dialog == "github" %} data-autoopen{% endif %}>
+  <div class="gd-dhead"><h3>{{ icon('link') }}GitHub connection</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
+  {% if p.github_repo %}
+  <p class="gd-ok"><b>{{ p.github_repo }}</b>
+    {% if p.gh_sync_ok %}<span class="gd-badge">connected</span>{% elif p.gh_sync_ok == false %}<span class="gd-badge bad">sync failed</span>{% else %}<span class="gd-badge mute">not synced yet</span>{% endif %}</p>
+  {% if p.github_tag_prefix %}<p class="muted">Tags starting “{{ p.github_tag_prefix }}”</p>{% endif %}
+  <p class="muted">Last sync: {{ p.gh_last_sync_at.strftime("%d %b %Y, %H:%M UTC") if p.gh_last_sync_at else "never" }}{% if p.gh_sync_message %} · {{ p.gh_sync_message }}{% endif %}</p>
+  <form method="post" action="{{ url_for('project_github_sync', slug=p.slug) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="gd-actions"><button class="gd-btn">Sync now</button></div></form>
+  {% else %}
+  <p class="gd-dsub">Not connected. Link this project to a GitHub repository to import its release history. Read-only: nothing is changed on GitHub.</p>
   {% endif %}
-  <details class="sub" open><summary>Portal-managed releases ({{ releases|length }})</summary>
-  <p class="muted">Used by the portal's own update API. Your installed apps update from GitHub, so this list can stay empty.</p>
-  <table class="stack">
-    <thead><tr><th>Version</th><th>Channel</th><th>Link</th><th>Date</th><th></th></tr></thead>
-    <tbody>
-    {% for r in releases %}
-      <tr class="{{ 'dim' if r.yanked }}">
-        <td data-label="Version"><b>{{ r.version }}</b>{% if r.mandatory %} <span class="tag warn">mandatory</span>{% endif %}{% if r.yanked %} <span class="tag bad">withdrawn</span>{% endif %}{% if latest and r.id == latest.id %} <span class="tag good">latest</span>{% endif %}{% if r.notes %}<div class="muted">{{ r.notes }}</div>{% endif %}</td>
-        <td data-label="Channel">{{ r.channel }}</td>
-        <td class="clip" data-label="Link"><a href="{{ r.download_url }}" rel="noopener noreferrer">download</a></td>
-        <td data-label="Date">{{ r.created_at.strftime("%Y-%m-%d") }}</td>
-        <td>
-          <form method="post" action="{{ url_for('release_yank', release_id=r.id) }}">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button class="ghost">{{ "Restore" if r.yanked else "Withdraw" }}</button>
-          </form>
-        </td>
-      </tr>
-    {% else %}
-      <tr><td colspan="5" class="muted">No releases yet.</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  <h3>Publish a release</h3>
-  <form method="post" action="{{ url_for('release_add', slug=p.slug) }}">
+  {% if not gh_connected %}<p class="flash">GitHub isn't connected yet. <a href="{{ url_for('github_page') }}">Connect GitHub</a> once, then pick the repository here.</p>
+  {% elif p.gh_sync_ok == false %}<p class="muted">If the connection broke, <a href="{{ url_for('github_page') }}">check the GitHub connection</a>.</p>{% endif %}
+  <h4>{{ "Change repository" if p.github_repo else "Connect a repository" }}</h4>
+  <form method="post" action="{{ url_for('project_github', slug=p.slug) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <div class="row">
-      <label>Version <input name="version" placeholder="1.2.0" required></label>
-      <label>Channel
-        <select name="channel"><option>stable</option><option>beta</option></select>
-      </label>
-    </div>
-    <label>Download link (https) <input name="download_url" type="url" placeholder="https://github.com/.../releases/download/v1.2.0/app.zip" required></label>
-    <label>SHA-256 (optional) <input name="sha256" maxlength="64"></label>
-    <label>What changed <textarea name="notes" maxlength="2000" rows="3"></textarea></label>
-    <label class="check"><input type="checkbox" name="mandatory"> Mandatory update</label>
-    <button>Publish</button>
+    <label>Repository <input name="github_repo" value="{{ p.github_repo }}" maxlength="140" placeholder="Gideonshaz/HY-Enhance-Studio"></label>
+    <label>Tag prefix (optional) <input name="github_tag_prefix" value="{{ p.github_tag_prefix }}" maxlength="40" placeholder="only if apps share a repo"></label>
+    <div class="gd-actions"><button class="gd-ghost">{{ "Save" if p.github_repo else "Connect & import" }}</button><button type="button" class="gd-ghost" data-close>Cancel</button></div>
+    {% if p.github_repo %}<p class="muted">Clear the repository field and save to disconnect. Imported history stays.</p>{% endif %}
   </form>
-  </details>
-</details>
-</section>
-</div>
+</dialog>
 
-<div class="tabpane{{ ' active' if tab == 'keys' }}" data-tab="keys">
-
-<section class="card" id="keys">
-  <details class="msec" open><summary><h2>License keys</h2><span class="sumline">{{ stats.active }} active · {{ stats.unused }} unused</span></summary>
-  <form method="post" action="{{ url_for('license_generate', slug=p.slug) }}">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Name <input name="assigned_to" maxlength="80" placeholder="Whose key is this?"></label>
-    <div class="row">
-      <label>Duration
-        <select name="duration">{% for d in durations %}<option>{{ d }}</option>{% endfor %}</select>
-      </label>
-      <label>Devices <input name="max_devices" type="number" min="1" max="50" value="1"></label>
-    </div>
-    <button>Generate key</button>
-  </form>
-  <form method="get" action="{{ url_for('project_page', slug=p.slug) }}#keys" class="filter row">
-    <input type="hidden" name="tab" value="keys">
-    <label>Search <input name="q" value="{{ q }}" maxlength="80" placeholder="Name or key"></label>
-    <label>Status
-      <select name="status">
-        <option value="">All</option>
-        {% for s in ["active","unused","expired","revoked"] %}<option value="{{ s }}" {{ "selected" if status_filter == s }}>{{ s|capitalize }}</option>{% endfor %}
-      </select>
-    </label>
-    <button class="ghost">Filter</button>
-  </form>
-  <details class="sub" open{% if q or status_filter %} data-keep-open{% endif %}><summary>Existing keys ({{ licenses|length }})</summary>
-  <table class="stack">
-    <thead><tr><th>Name</th><th>Key</th><th>Term</th><th>Status</th><th>Devices</th><th></th></tr></thead>
-    <tbody>
-    {% for l in licenses %}
-      <tr>
-        <td data-label="Name">
-          <form method="post" action="{{ url_for('license_name', license_id=l.id) }}" class="namebox">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <input name="assigned_to" value="{{ l.assigned_to }}" maxlength="80" placeholder="No name yet" aria-label="Name">
-            <button class="ghost">Save</button>
-          </form>{% if l.created_by and l.created_by != "owner" %}<div class="muted">made by {{ l.created_by }}</div>{% endif %}
-        </td>
-        <td class="clip" data-label="Key">{% if l.key %}<code>{{ l.key }}</code>{% else %}<span class="muted">can't display this key</span>{% endif %}</td>
-        <td data-label="Term">{{ l.duration }}</td>
-        <td data-label="Status">
-          {% if l.status == "revoked" %}<span class="tag bad">revoked</span>
-          {% elif l.status == "expired" %}<span class="tag warn">expired {{ l.expires_at.strftime("%Y-%m-%d") }}</span>
-          {% elif l.status == "active" %}<span class="tag good">active</span><div class="muted">{{ l.left }} · until {{ l.expires_at.strftime("%Y-%m-%d") }}</div>
-          {% else %}<span class="tag">unused</span>{% endif %}
-        </td>
-        <td data-label="Devices">{{ l.devices|length }}/{{ l.max_devices }}
-          {% for d in l.devices %}<div class="muted">{{ d.id }}</div>{% endfor %}
-        </td>
-        <td class="actions">
-          <form method="post" action="{{ url_for('license_reset', license_id=l.id) }}">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button class="ghost">Reset devices</button>
-          </form>
-          {% if not l.revoked_at %}
-          <form method="post" action="{{ url_for('license_revoke', license_id=l.id) }}">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button class="ghost danger">Revoke</button>
-          </form>
-          {% endif %}
-        </td>
-      </tr>
-    {% else %}
-      <tr><td colspan="6" class="muted">{{ "No keys match." if (q or status_filter) else "No keys yet." }}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </details>
-</details>
-</section>
-</div>
-
-<div class="tabpane{{ ' active' if tab == 'settings' }}" data-tab="settings">
-
-<section class="card" id="details">
-  <details class="msec" open><summary><h2>Project details &amp; settings</h2></summary>
+<dialog class="gd-dialog" id="dlg-details"{% if open_dialog == "details" %} data-autoopen{% endif %}>
+  <div class="gd-dhead"><h3>{{ icon('edit') }}Project details</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
   <form method="post" action="{{ url_for('project_edit', slug=p.slug) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>Name <input name="name" value="{{ p.name }}" maxlength="80" required></label>
     <label>Description <textarea name="description" maxlength="500" rows="3">{{ p.description }}</textarea></label>
     <label>Repository link <input name="repo_url" value="{{ p.repo_url }}" maxlength="200"></label>
     <label class="check"><input type="checkbox" name="is_public" {{ "checked" if p.is_public }}> Show on the public project list</label>
-    <button>Save</button>
+    <div class="gd-actions"><button class="gd-btn">Save</button><button type="button" class="gd-ghost" data-close>Cancel</button></div>
   </form>
   <p class="muted">App update check: <code>/api/v1/projects/{{ p.slug }}/latest?current=1.0.0</code></p>
-</details>
-</section>
-</div>
+</dialog>
+
+<dialog class="gd-dialog gd-wide" id="dlg-portal"{% if open_dialog == "portal" %} data-autoopen{% endif %}>
+  <div class="gd-dhead"><h3>{{ icon('box') }}Portal-managed releases</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
+  <p class="gd-dsub">Used by the portal's own update API. Your installed apps update from GitHub, so this list can stay empty.</p>
+  <table>
+    <thead><tr><th>Version</th><th>Channel</th><th>Link</th><th>Date</th><th></th></tr></thead>
+    <tbody>
+    {% for r in releases %}
+      <tr class="{{ 'dim' if r.yanked }}">
+        <td><b>{{ r.version }}</b>{% if r.mandatory %} <span class="tag warn">mandatory</span>{% endif %}{% if r.yanked %} <span class="tag bad">withdrawn</span>{% endif %}{% if latest and r.id == latest.id %} <span class="tag good">latest</span>{% endif %}{% if r.notes %}<div class="muted">{{ r.notes }}</div>{% endif %}</td>
+        <td>{{ r.channel }}</td>
+        <td><a href="{{ r.download_url }}" rel="noopener noreferrer">download</a></td>
+        <td>{{ r.created_at.strftime("%Y-%m-%d") }}</td>
+        <td><form method="post" action="{{ url_for('release_yank', release_id=r.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-ghost small">{{ "Restore" if r.yanked else "Withdraw" }}</button></form></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">No releases yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <h4>Publish a release</h4>
+  <form method="post" action="{{ url_for('release_add', slug=p.slug) }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row">
+      <label>Version <input name="version" placeholder="1.2.0" required></label>
+      <label>Channel <select name="channel"><option>stable</option><option>beta</option></select></label>
+    </div>
+    <label>Download link (https) <input name="download_url" type="url" placeholder="https://github.com/.../releases/download/v1.2.0/app.zip" required></label>
+    <label>SHA-256 (optional) <input name="sha256" maxlength="64"></label>
+    <label>What changed <textarea name="notes" maxlength="2000" rows="3"></textarea></label>
+    <label class="check"><input type="checkbox" name="mandatory"> Mandatory update</label>
+    <div class="gd-actions"><button class="gd-btn">Publish</button><button type="button" class="gd-ghost" data-close>Cancel</button></div>
+  </form>
+</dialog>
+{% endif %}
 {% endblock %}

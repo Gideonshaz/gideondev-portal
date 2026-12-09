@@ -1,21 +1,35 @@
-// Phones only: open the tab that holds the section we were sent to (e.g. after saving a key),
-// and start the long lists (release history, existing keys…) closed. Desktop shows everything.
+// Popups (<dialog>) and small helpers. No inline scripts: the site's security policy forbids them.
 (function () {
-  if (!window.matchMedia || !window.matchMedia("(max-width: 959px)").matches) return;
-  var hash = decodeURIComponent(location.hash.slice(1));
-  var target = hash ? document.getElementById(hash) : null;
-  if (target) {
-    var pane = target.closest(".tabpane");
-    if (pane && !pane.classList.contains("active")) {
-      var panes = document.querySelectorAll(".tabpane");
-      for (var i = 0; i < panes.length; i++) panes[i].classList.toggle("active", panes[i] === pane);
-      var tabs = document.querySelectorAll(".tabs a");
-      for (var j = 0; j < tabs.length; j++) tabs[j].classList.toggle("on", tabs[j].getAttribute("data-tab") === pane.getAttribute("data-tab"));
+  function byId(id) { return document.getElementById(id); }
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    var opener = t.closest && t.closest("[data-open]");
+    if (opener) {
+      var d = byId(opener.getAttribute("data-open"));
+      if (d && d.showModal && !d.open) d.showModal();
+      return;
     }
-  }
-  var subs = document.querySelectorAll("details.sub");
-  for (var k = 0; k < subs.length; k++) {
-    if (!subs[k].hasAttribute("data-keep-open")) subs[k].open = false;
-  }
-  if (target) target.scrollIntoView();
+    var closer = t.closest && t.closest("[data-close]");
+    if (closer) {
+      var dd = closer.closest("dialog");
+      if (dd) dd.close();
+      return;
+    }
+    if (t.tagName === "DIALOG" && t.open) { t.close(); return; }  // click on the dimmed backdrop
+    var copier = t.closest && t.closest("[data-copy]");
+    if (copier && navigator.clipboard) {
+      navigator.clipboard.writeText(copier.getAttribute("data-copy")).then(function () {
+        var old = copier.getAttribute("title");
+        copier.setAttribute("title", "Copied!");
+        copier.classList.add("done");
+        setTimeout(function () { copier.classList.remove("done"); if (old) copier.setAttribute("title", old); }, 1400);
+      });
+      return;
+    }
+    // close any open row menu when clicking elsewhere
+    var menus = document.querySelectorAll("details.gd-menu[open]");
+    for (var i = 0; i < menus.length; i++) if (!menus[i].contains(t)) menus[i].open = false;
+  });
+  var auto = document.querySelector("dialog[data-autoopen]");
+  if (auto && auto.showModal) auto.showModal();
 })();

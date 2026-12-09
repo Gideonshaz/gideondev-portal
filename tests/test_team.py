@@ -48,7 +48,7 @@ def test_team_member_can_generate_list_and_name_keys(team, admin):
     with portal.db() as conn:
         assert conn.execute("SELECT assigned_to FROM licenses WHERE id=%s", (row[0],)).fetchone()[0] == "Lobby"
     # the owner sees who made it
-    assert "made by ahmad" in admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    assert "made by ahmad" in admin.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
     # search works
     assert "No keys match." in team.get("/team/gatepasskiosk?q=zzz").get_data(as_text=True)
 

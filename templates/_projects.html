@@ -1,34 +1,23 @@
-<div class="tiles">
+{% from "_icons.html" import icon %}
+<div class="gd-cards">
 {% for p in projects %}
-  <a class="tile" href="{{ url_for('project_page', slug=p.slug) }}">
-    <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8"/></svg></span>
-    <span class="txt">
-      <span class="name">{{ p.name }}</span>
-      <span class="meta">{{ p.slug }}</span>
-      <span class="chips">
-        <span class="chip {{ 'on' if p.is_public }}">{{ "Public" if p.is_public else "Private" }}</span>
-        <span class="chip">{{ p.releases }} release{{ "" if p.releases == 1 else "s" }}</span>
-        <span class="chip">{{ p.licenses }} key{{ "" if p.licenses == 1 else "s" }}</span>
-        <span class="chip">{{ p.devices }} device{{ "" if p.devices == 1 else "s" }}</span>
-      </span>
-    </span>
-    <span class="go"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>
+  <a class="gd-pcard" href="{{ url_for('project_page', slug=p.slug) }}">
+    <div class="gd-art art-{{ p.art }}"></div>
+    {% if p.image %}<img class="gd-photo" src="{{ url_for('static', filename=p.image) }}" alt="">{% endif %}
+    <div class="gd-shade"></div>
+    <div class="gd-pbody">
+      <div class="gd-phead"><span class="gd-picon">{{ p.initials }}</span><h3>{{ p.name }}</h3></div>
+      <p class="gd-pdesc">{{ p.description or "No description yet." }}</p>
+      <span class="gd-badge{{ '' if p.active else ' mute' }}">{{ "Active" if p.active else "New" }}</span>
+    </div>
+    <div class="gd-stats-bar">
+      <div class="gd-st">{{ icon('rocket') }}<span><b>{{ p.releases }}</b>Release{{ "" if p.releases == 1 else "s" }}</span></div>
+      <div class="gd-st">{{ icon('key') }}<span><b>{{ p.licenses }}</b>License Key{{ "" if p.licenses == 1 else "s" }}</span></div>
+      <div class="gd-st">{{ icon('monitor') }}<span><b>{{ p.devices }}</b>Device{{ "" if p.devices == 1 else "s" }}</span></div>
+      <span class="gd-go">{{ icon('arrow') }}</span>
+    </div>
   </a>
 {% else %}
-  <section class="card hero-card">
-    <div class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
-    <h2>No projects yet</h2>
-    <p class="muted">Add your first project below.</p>
-  </section>
+  <div class="gd-empty gd-span">No projects yet. Use “New project” to add your first one.</div>
 {% endfor %}
 </div>
-
-<section class="card">
-  <h2>Add a project</h2>
-  <form method="post" action="{{ url_for('project_create') }}">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Name <input name="name" maxlength="80" required></label>
-    <label>Slug <input name="slug" maxlength="49" pattern="[a-z0-9][a-z0-9-]{1,48}" placeholder="my-app" required></label>
-    <button>Create project</button>
-  </form>
-</section>

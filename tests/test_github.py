@@ -57,7 +57,7 @@ def test_connect_imports_history_and_resync_has_no_duplicates(admin, fake_github
     for _ in range(3):
         sync(admin)
     assert len(gh_rows()) == 3
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    page = admin.get("/projects/gatepasskiosk?tab=releases").get_data(as_text=True)
     assert "GitHub release history (3)" in page and "Gideonshaz/GatePassKiosk-Windows" in page
     assert "3 releases · 0 new · 0 changed · 0 removed" in page
 
@@ -71,7 +71,7 @@ def test_new_edited_removed_and_restored_releases(admin, fake_github):
     assert rows["1.0.0"][1] == "edited notes"
     assert rows["1.0.1"][3] is True            # removed on GitHub: kept, marked
     assert rows["1.0.2"][3] is False           # new release detected
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    page = admin.get("/projects/gatepasskiosk?tab=releases").get_data(as_text=True)
     assert "removed from GitHub" in page and "1 new · 1 changed · 1 removed" in page
     fake_github["releases"].append(rel(2, "v1.0.1"))
     sync(admin)
@@ -85,7 +85,7 @@ def test_api_failure_keeps_history_and_reports_error(admin, fake_github):
     r = sync(admin)
     assert r.status_code == 302
     assert [x[3] for x in gh_rows()] == [False, False]   # nothing marked removed
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    page = admin.get("/projects/gatepasskiosk?tab=settings").get_data(as_text=True)
     assert "sync failed" in page and "401" in page
 
 
@@ -106,7 +106,7 @@ def test_bad_repo_name_and_disconnect_keeps_history(admin, fake_github):
     assert fake_github["calls"] == 1
     connect(admin, repo="")
     assert len(gh_rows()) == 1
-    assert "Not connected" in admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    assert "Not connected" in admin.get("/projects/gatepasskiosk?tab=settings").get_data(as_text=True)
 
 
 def test_missing_token_is_reported(admin, monkeypatch):
@@ -202,14 +202,13 @@ def test_switching_repo_keeps_old_history_without_marking_it_removed(admin, fake
     connect(admin, repo="Gideonshaz/New")
     rows = gh_rows()
     assert sorted((r[0], r[3]) for r in rows) == [("0.0.1", False), ("1.0.0", False), ("1.0.1", False)]
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    page = admin.get("/projects/gatepasskiosk?tab=releases").get_data(as_text=True)
     assert "GitHub release history (1)" in page and "removed from GitHub" not in page
 
 
 def test_dashboard_shows_github_releases(admin, fake_github):
     fake_github["releases"] = [rel(1, "v1.0.0"), rel(2, "v1.2.0", pre=True)]
     connect(admin)
-    html = admin.get("/").get_data(as_text=True)
-    recent = html.split('id="recent-releases"')[1].split("</table>")[0]
-    assert "v1.2.0" in recent and "prerelease" in recent and "v1.0.0" in recent
+    recent = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    assert "1.2.0" in recent and "prerelease" in recent and "1.0.0" in recent
     assert "No releases yet" not in recent

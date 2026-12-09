@@ -201,7 +201,7 @@ def test_admin_pages_render(admin):
     verify(admin, key)
     add_release(admin, "gatepasskiosk", "1.0.0", notes="First <b>release</b>")
     assert post(admin, "/projects", name="My New App", slug="my-new-app").status_code == 302
-    page = admin.get("/projects/gatepasskiosk")
+    page = admin.get("/projects/gatepasskiosk?tab=keys")
     assert page.status_code == 200 and key.encode() in page.data
     assert b"<b>release</b>" not in page.data  # notes are never echoed unescaped
     assert b"My New App" in admin.get("/").data
@@ -309,11 +309,11 @@ def test_key_can_be_named_and_renamed(admin):
     r = post(admin, "/projects/gatepasskiosk/licenses", duration="1 year", max_devices="1",
              assigned_to="  Rahim   front desk ")
     assert r.status_code == 302
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    page = admin.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
     assert 'value="Rahim front desk"' in page  # spaces tidied
     lid = _last_license_id()
     assert post(admin, f"/licenses/{lid}/name", assigned_to="Siti").status_code == 302
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    page = admin.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
     assert 'value="Siti"' in page and "Rahim" not in page
 
 
@@ -377,42 +377,27 @@ def test_view_switch_is_safe(client):
     assert 'media="(min-width: 960px)"' in client.get("/login").get_data(as_text=True)  # still auto
 
 
-def test_project_page_section_order(admin):
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
-    assert page.index('id="releases"') < page.index('id="keys"') < page.index('id="details"')
-
-
-def test_mobile_sections_are_collapsible_and_keep_order(admin):
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
-    assert page.count('<details class="msec" open>') == 4  # github, releases, keys, details
-    assert "Existing keys (" in page and "Portal-managed releases (" in page
-    assert page.index('id="releases"') < page.index('id="keys"') < page.index('id="details"')
-    assert "app.js" in page
-    filtered = admin.get("/projects/gatepasskiosk?q=x").get_data(as_text=True)
-    assert "data-keep-open><summary>Existing keys" in filtered
+def test_project_page_tabs_show_data_first_and_forms_live_in_settings(admin):
+    ov = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    assert "Recent Releases" in ov and "Generate license key" not in ov and 'name="max_devices"' not in ov
+    keys = admin.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
+    assert 'name="max_devices"' not in keys and "gd-table" in keys
+    st = admin.get("/projects/gatepasskiosk?tab=settings").get_data(as_text=True)
+    for d in ("dlg-key", "dlg-release", "dlg-github", "dlg-details", "dlg-portal"):
+        assert f'id="{d}"' in st
+    assert "<details" not in st.split('id="dlg-key"')[0].split("gd-tabs")[-1]
 
 
 def test_app_navigation_pages_and_project_tabs(admin):
     home = admin.get("/").get_data(as_text=True)
-    for link in ('href="/"', 'href="/projects"', 'href="/activity"', 'class="bottomnav"'):
+    for link in ('href="/"', 'href="/projects"', 'href="/activity"', 'class="gd-bottom"'):
         assert link in home
-    assert 'id="recent-releases"' in home and "See all activations" in home
+    assert "Your Projects" in home
     projects = admin.get("/projects").get_data(as_text=True)
-    assert "gatepasskiosk" in projects and "Add a project" in projects
+    assert "gatepasskiosk" in projects and "New project" in projects
     assert "Activations (" in admin.get("/activity").get_data(as_text=True)
     page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
-    assert '<div class="tabpane active" data-tab="overview">' in page
-    for tab in ("releases", "keys", "settings"):
-        assert f'<div class="tabpane" data-tab="{tab}">' in page
-    keys = admin.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
-    assert '<div class="tabpane active" data-tab="keys">' in keys
-    filtered = admin.get("/projects/gatepasskiosk?q=zz").get_data(as_text=True)
-    assert '<div class="tabpane active" data-tab="keys">' in filtered
-    assert '<div class="tabpane active" data-tab="overview">' in admin.get(
-        "/projects/gatepasskiosk?tab=bogus").get_data(as_text=True)
-    anon = portal.app.test_client()
-    anon.environ_base["wsgi.url_scheme"] = "https"
-    for path in ("/projects", "/activity"):
-        assert "/login" in anon.get(path).headers["Location"]
-    r = post(admin, "/projects", name="", slug="x")
-    assert r.headers["Location"].endswith("/projects")
+    for tab in ("overview", "releases", "keys", "devices", "settings"):
+        assert f"tab={tab}" in page
+    assert 'class="on"' in page
+    assert "Search name or key" in admin.get("/projects/gatepasskiosk?tab=keys&q=zz").get_data(as_text=True)

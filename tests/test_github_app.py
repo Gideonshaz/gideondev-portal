@@ -125,7 +125,7 @@ def test_broken_connection_shows_reconnect_warning(admin, no_env, fake_api):
     github_sync._cache.clear()
     fake_api["broken"] = True
     post(admin, "/projects/gatepasskiosk/github/sync")
-    page = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    page = admin.get("/projects/gatepasskiosk?tab=settings").get_data(as_text=True)
     assert "sync failed" in page and "Reconnect GitHub" in page
     assert "check the GitHub connection" in page
     html = admin.get("/github").get_data(as_text=True)

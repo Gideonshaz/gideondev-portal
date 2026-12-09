@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import zlib
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
@@ -159,18 +160,10 @@ def csrf():
 
 @app.context_processor
 def inject():
-    side = []
-    if session.get("admin") and request.endpoint not in (None, "static"):
-        try:
-            with db() as conn:
-                side = [dict(slug=r[0], name=r[1])
-                        for r in conn.execute("SELECT slug, name FROM projects ORDER BY name").fetchall()]
-        except Exception:
-            side = []
     view = request.cookies.get("view")
     if view not in ("desktop", "mobile"):
         view = "auto"
-    return {"csrf": session.get("csrf", ""), "side_projects": side, "view": view}
+    return {"csrf": session.get("csrf", ""), "view": view}
 
 
 @app.get("/view")
@@ -226,6 +219,26 @@ def get_project(conn, slug):
     return dict(id=row[0], slug=row[1], name=row[2], description=row[3],
                 repo_url=row[4], is_public=row[5], github_repo=row[6], github_tag_prefix=row[7],
                 gh_last_sync_at=row[8], gh_sync_ok=row[9], gh_sync_message=row[10])
+
+
+def _back(slug, tab, open_=None):
+    """Where an action sends you back to: the project page, on the right tab."""
+    args = {"tab": tab}
+    if open_:
+        args["open"] = open_
+    return url_for("project_page", slug=slug, **args)
+
+
+PROJECT_IMAGE_EXT = ("jpg", "jpeg", "png", "webp")
+
+
+def project_image(slug):
+    """Photo for a project: drop static/img/projects/<slug>.jpg (or png/webp) to use one."""
+    base = os.path.join(app.static_folder, "img", "projects")
+    for ext in PROJECT_IMAGE_EXT:
+        if os.path.exists(os.path.join(base, f"{slug}.{ext}")):
+            return f"img/projects/{slug}.{ext}"
+    return ""
 
 
 def release_dict(r):
@@ -440,6 +453,12 @@ def logout():
 
 
 # ---------------------------------------------------------------- admin: dashboard & projects
+def _initials(name):
+    words = re.findall(r"[A-Z][a-z]*|[a-z]+|\d+", name)
+    letters = "".join(w[0] for w in words)[:2] or name[:2]
+    return letters.upper()
+
+
 def _overview(conn, limit):
     rows = conn.execute("""
         SELECT p.slug, p.name, p.is_public,
@@ -448,7 +467,8 @@ def _overview(conn, limit):
                   AND g.removed_at IS NULL AND lower(g.repo)=lower(p.github_repo)),
                (SELECT count(*) FROM licenses l WHERE l.project_id=p.id AND l.revoked_at IS NULL),
                (SELECT count(*) FROM activations a JOIN licenses l ON l.id=a.license_id
-                 WHERE l.project_id=p.id)
+                 WHERE l.project_id=p.id),
+               p.description
         FROM projects p ORDER BY p.name""").fetchall()
     recent_rel = conn.execute("""
         SELECT name, version, channel, at, slug FROM (
@@ -465,7 +485,9 @@ def _overview(conn, limit):
         JOIN licenses l ON l.id=a.license_id JOIN projects p ON p.id=l.project_id
         ORDER BY a.last_seen DESC LIMIT %s""", (limit,)).fetchall()
     projects = [dict(slug=r[0], name=r[1], is_public=r[2], releases=r[3], licenses=r[4],
-                     devices=r[5]) for r in rows]
+                     devices=r[5], description=r[6], art=zlib.crc32(r[0].encode()) % 6,
+                     image=project_image(r[0]), initials=_initials(r[1]),
+                     active=bool(r[3] or r[4])) for r in rows]
     totals = dict(projects=len(projects), key_count=sum(p["licenses"] for p in projects),
                   devices=sum(p["devices"] for p in projects),
                   releases=sum(p["releases"] for p in projects))
@@ -553,6 +575,11 @@ def project_page(slug):
                  active=sum(1 for l in licenses if l["status"] == "active"),
                  unused=sum(1 for l in licenses if l["status"] == "unused"),
                  devices=sum(len(l["devices"]) for l in licenses))
+    all_licenses = list(licenses)
+    device_rows = sorted(
+        (dict(id=d["id"], seen=d["seen"], name=l["assigned_to"], status=l["status"],
+              license_id=l["id"]) for l in licenses for d in l["devices"]),
+        key=lambda d: d["seen"], reverse=True)
     q = request.args.get("q", "").strip().lower()[:80]
     status_filter = request.args.get("status", "")
     if status_filter not in ("active", "unused", "expired", "revoked"):
@@ -589,8 +616,13 @@ def project_page(slug):
                            status_filter=status_filter, gh=gh, gh_latest=gh_latest,
                            gh_pre=gh_pre, portal_versions=portal_versions,
                            gh_connected=gh_connected, gh_draft=gh_draft, nav="projects",
+                           all_licenses=all_licenses, device_rows=device_rows,
+                           image=project_image(p["slug"]), art=zlib.crc32(p["slug"].encode()) % 6,
+                           initials=_initials(p["name"]),
+                           open_dialog=request.args.get("open") if request.args.get("open") in
+                           ("key", "release", "github", "details", "portal") else "",
                            tab=request.args.get("tab") if request.args.get("tab") in
-                           ("overview", "releases", "keys", "settings")
+                           ("overview", "releases", "keys", "devices", "settings")
                            else ("keys" if (q or status_filter) else "overview"),
                            draft_ready=bool(gh_draft and gh_draft["checks"]
                                             and all(c[1] for c in gh_draft["checks"])))
@@ -613,7 +645,7 @@ def project_edit(slug):
         # keep the legacy column readable by the old app
         conn.execute("UPDATE licenses SET product=%s WHERE project_id=%s", (name, p["id"]))
     flash("Project saved.")
-    return redirect(url_for("project_page", slug=slug))
+    return redirect(_back(slug, "settings", "details"))
 
 
 # ---------------------------------------------------------------- team members (limited access)
@@ -818,7 +850,7 @@ def project_github(slug):
     prefix = request.form.get("github_tag_prefix", "").strip()[:40]
     if repo and not github_sync.REPO_RE.match(repo):
         flash("Repository must look like owner/name, e.g. Gideonshaz/HY-Enhance-Studio.")
-        return redirect(url_for("project_page", slug=slug) + "#github")
+        return redirect(_back(slug, "settings", "github"))
     with db() as conn:
         p = get_project(conn, slug)
         conn.execute("UPDATE projects SET github_repo=%s, github_tag_prefix=%s WHERE id=%s",
@@ -828,7 +860,7 @@ def project_github(slug):
             ok, msg = github_sync.sync_project(conn, p, fernet)
     flash(("Connected and synced: " if ok else "Saved, but sync failed: ") + msg if repo
           else "GitHub repository disconnected. Imported history was kept.")
-    return redirect(url_for("project_page", slug=slug) + "#github")
+    return redirect(_back(slug, "settings", "github"))
 
 
 # ---------------------------------------------------------------- GitHub connection (one-time)
@@ -962,7 +994,7 @@ def github_draft_create(slug):
     version = request.form.get("version", "").strip().lstrip("vV")
     notes = request.form.get("notes", "").strip()[:20000]
     prerelease = request.form.get("prerelease") == "on"
-    back = redirect(url_for("project_page", slug=slug) + "#newrelease")
+    back = redirect(_back(slug, "settings", "release"))
     if not VERSION_RE.match(version):
         flash("Version must look like 1.0.6 (or 1.0.6-beta).")
         return back
@@ -1023,7 +1055,7 @@ def github_draft_check(slug):
         p = get_project(conn, slug)
         d = _draft_row(conn, p["id"])
         if not d:
-            return redirect(url_for("project_page", slug=slug))
+            return redirect(_back(slug, "settings", "release"))
         try:
             rel, checks = _check_draft(conn, p, d)
             if checks is None:
@@ -1036,7 +1068,7 @@ def github_draft_check(slug):
         except github_sync.GitHubError as e:
             conn.execute("UPDATE github_drafts SET last_error=%s WHERE id=%s", (str(e), d["id"]))
             flash(f"Check failed: {e}")
-    return redirect(url_for("project_page", slug=slug) + "#newrelease")
+    return redirect(_back(slug, "settings", "release"))
 
 
 @app.post("/projects/<slug>/github/draft/publish")
@@ -1049,13 +1081,13 @@ def github_draft_publish(slug):
         d = _draft_row(conn, p["id"])
         if not d:
             flash("Nothing to publish.")
-            return redirect(url_for("project_page", slug=slug))
+            return redirect(_back(slug, "settings", "release"))
         try:
             rel, checks = _check_draft(conn, p, d)   # always re-verify right before publishing
             if checks is not None:
                 if not all(c[1] for c in checks):
                     flash("Not published: some required files are missing or don't match.")
-                    return redirect(url_for("project_page", slug=slug) + "#newrelease")
+                    return redirect(_back(slug, "settings", "release"))
                 github_sync.publish_draft(p["github_repo"], d["gh_id"],
                                           github_sync.current_token(conn, fernet), d["prerelease"])
             conn.execute("UPDATE github_drafts SET status='published', updated_at=now() WHERE id=%s",
@@ -1064,9 +1096,9 @@ def github_draft_publish(slug):
         except github_sync.GitHubError as e:
             conn.execute("UPDATE github_drafts SET last_error=%s WHERE id=%s", (str(e), d["id"]))
             flash(f"Not published: {e} It is still a draft — you can safely try again.")
-            return redirect(url_for("project_page", slug=slug) + "#newrelease")
+            return redirect(_back(slug, "settings", "release"))
     flash(f"Published {d['tag']}. Installed apps will see it at their next update check.")
-    return redirect(url_for("project_page", slug=slug) + "#github")
+    return redirect(_back(slug, "releases"))
 
 
 @app.post("/projects/<slug>/github/draft/discard")
@@ -1083,16 +1115,16 @@ def github_draft_discard(slug):
                 if not rel.get("draft"):
                     flash("It is already published on GitHub, so it was not deleted.")
                     conn.execute("UPDATE github_drafts SET status='published' WHERE id=%s", (d["id"],))
-                    return redirect(url_for("project_page", slug=slug) + "#github")
+                    return redirect(_back(slug, "releases"))
                 github_sync.delete_draft(p["github_repo"], d["gh_id"], tok)
             except github_sync.GitHubError as e:
                 if "404" not in str(e):
                     flash(f"Could not discard: {e}")
-                    return redirect(url_for("project_page", slug=slug) + "#newrelease")
+                    return redirect(_back(slug, "settings", "release"))
             conn.execute("UPDATE github_drafts SET status='discarded', updated_at=now() WHERE id=%s",
                          (d["id"],))
             flash(f"Draft {d['tag']} discarded.")
-    return redirect(url_for("project_page", slug=slug) + "#newrelease")
+    return redirect(_back(slug, "settings", "release"))
 
 
 @app.post("/projects/<slug>/github/sync")
@@ -1103,7 +1135,7 @@ def project_github_sync(slug):
         p = get_project(conn, slug)
         ok, msg = github_sync.sync_project(conn, p, fernet)
     flash(("Sync complete: " if ok else "Sync failed: ") + msg)
-    return redirect(url_for("project_page", slug=slug) + "#github")
+    return redirect(_back(slug, "settings", "github"))
 
 
 @app.post("/api/github/webhook")
@@ -1152,7 +1184,7 @@ def release_add(slug):
             or (sha and not SHA_RE.match(sha)) or channel not in ("stable", "beta")):
         flash("Check the form: version like 1.2.0, an https:// download link, "
               "optional 64-character SHA-256.")
-        return redirect(url_for("project_page", slug=slug))
+        return redirect(_back(slug, "settings", "portal"))
     try:
         with db() as conn:
             p = get_project(conn, slug)
@@ -1164,9 +1196,9 @@ def release_add(slug):
                           request.form.get("mandatory") == "on"))
     except psycopg.errors.UniqueViolation:
         flash("That version already exists for this project.")
-        return redirect(url_for("project_page", slug=slug))
+        return redirect(_back(slug, "settings", "portal"))
     flash("Release published.")
-    return redirect(url_for("project_page", slug=slug))
+    return redirect(_back(slug, "settings", "portal"))
 
 
 @app.post("/releases/<int:release_id>/yank")
@@ -1179,7 +1211,7 @@ def release_yank(release_id):
                            (release_id,)).fetchone()
     if not row:
         abort(404)
-    return redirect(url_for("project_page", slug=row[0]))
+    return redirect(_back(row[0], "settings", "portal"))
 
 
 def _generate_key(slug, created_by, project_ids=None):
@@ -1212,7 +1244,7 @@ def _generate_key(slug, created_by, project_ids=None):
 def license_generate(slug):
     csrf()
     _generate_key(slug, "owner")
-    return redirect(url_for("project_page", slug=slug))
+    return redirect(_back(slug, "keys"))
 
 
 def clean_label(value, limit):
@@ -1232,7 +1264,7 @@ def license_name(license_id):
         conn.execute("UPDATE licenses SET assigned_to=%s WHERE id=%s",
                      (clean_label(request.form.get("assigned_to"), 80), license_id))
     flash("Name saved.")
-    return redirect(url_for("project_page", slug=row[0]))
+    return redirect(_back(row[0], "keys"))
 
 
 def _license_action(license_id, sql_list):
@@ -1243,7 +1275,7 @@ def _license_action(license_id, sql_list):
             abort(404)
         for sql in sql_list:
             conn.execute(sql, (license_id,))
-    return redirect(url_for("project_page", slug=row[0]))
+    return redirect(_back(row[0], "keys"))
 
 
 @app.post("/licenses/<int:license_id>/revoke")

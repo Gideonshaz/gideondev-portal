@@ -72,7 +72,7 @@ def gh(admin, monkeypatch):
 
 
 def page(admin):
-    return admin.get("/projects/gatepasskiosk").get_data(as_text=True)
+    return admin.get("/projects/gatepasskiosk?tab=settings").get_data(as_text=True)
 
 
 def draft(admin, version="1.0.6", notes="New stuff", pre=False):

@@ -1,40 +1,16 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Home · GideonDev Portal{% endblock %}
 {% block body %}
-{% from "_feed.html" import release_rows, activation_rows %}
-<h1>Dashboard</h1>
-
-<div class="stats">
-  <div class="stat"><b>{{ totals.projects }}</b><span>Projects</span></div>
-  <div class="stat"><b>{{ totals.key_count }}</b><span>Active keys</span></div>
-  <div class="stat"><b>{{ totals.devices }}</b><span>Activated devices</span></div>
-  <div class="stat"><b>{{ totals.releases }}</b><span>Releases</span></div>
+<section class="gd-hero">
+  <div class="gd-hero-g" aria-hidden="true">G</div>
+  <h1>Welcome back, <em>Gideon.</em></h1>
+  <p>Your software projects, releases, and licensing — all in one place.</p>
+</section>
+<div class="gd-sec">
+  <h2>{{ icon('projects') }}Your Projects</h2>
+  <button type="button" class="gd-btn" data-open="dlg-newproject">{{ icon('plus') }}New project</button>
 </div>
-
-<div class="panels">
-  <section class="card" id="recent-releases">
-    <h2>Recent releases</h2>
-    <table class="recent">
-      <thead><tr><th>Project</th><th>Version</th><th>Date</th></tr></thead>
-      {% for r in recent_rel %}<tr><td>{{ r[0] }}</td><td><span class="tag good">v{{ r[1] }}</span> <span class="tag">{{ r[2] }}</span></td><td>{{ r[3].strftime("%d %b %Y") }}</td></tr>
-      {% else %}<tr><td colspan="3" class="muted">No releases yet.</td></tr>{% endfor %}
-    </table>
-    {{ release_rows(recent_rel[:3]) }}
-    <p class="seeall"><a href="{{ url_for('activity') }}">See all releases &rarr;</a></p>
-  </section>
-  <section class="card" id="recent-activations">
-    <h2>Recent activations</h2>
-    <table class="recent">
-      <thead><tr><th>Project</th><th>Device</th><th>Last seen</th></tr></thead>
-      {% for a in recent_act %}<tr><td>{{ a[0] }}</td><td><code>{{ a[1][:14] }}</code></td><td>{{ a[2].strftime("%d %b %H:%M") }}</td></tr>
-      {% else %}<tr><td colspan="3" class="muted">No devices yet.</td></tr>{% endfor %}
-    </table>
-    {{ activation_rows(recent_act[:3]) }}
-    <p class="seeall"><a href="{{ url_for('activity') }}#activations">See all activations &rarr;</a></p>
-  </section>
-</div>
-
-<div class="deskonly">
-<h2 id="projects">My projects</h2>
 {% include "_projects.html" %}
-</div>
+{% include "_newproject.html" %}
 {% endblock %}

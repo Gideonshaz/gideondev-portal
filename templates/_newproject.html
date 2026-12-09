@@ -1,0 +1,11 @@
+{% from "_icons.html" import icon %}
+<dialog class="gd-dialog" id="dlg-newproject">
+  <div class="gd-dhead"><h3>{{ icon('plus') }}New project</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
+  <p class="gd-dsub">Name it, pick a short address (slug), then fill in the rest from its Settings tab.</p>
+  <form method="post" action="{{ url_for('project_create') }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Name <input name="name" maxlength="80" required></label>
+    <label>Slug <input name="slug" maxlength="49" pattern="[a-z0-9][a-z0-9-]{1,48}" placeholder="my-app" required></label>
+    <div class="gd-actions"><button class="gd-btn">Create project</button><button type="button" class="gd-ghost" data-close>Cancel</button></div>
+  </form>
+</dialog>
