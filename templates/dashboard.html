@@ -4,13 +4,14 @@
 {% block body %}
 <section class="gd-hero">
   <div class="gd-hero-g" aria-hidden="true">GD</div>
-  <h1>Welcome back, <em>Gideon.</em></h1>
+  <h1>Welcome back, <em>{{ "Gideon" if is_admin else staff.username|capitalize }}.</em></h1>
   <p>Your software projects, releases, and licensing — all in one place.</p>
 </section>
 <div class="gd-sec">
   <h2>{{ icon('projects') }}Your Projects</h2>
-  <button type="button" class="gd-btn" data-open="dlg-newproject">{{ icon('plus') }}New project</button>
+  {% if is_admin %}<button type="button" class="gd-btn" data-open="dlg-newproject">{{ icon('plus') }}New project</button>
+  {% else %}<button type="button" class="gd-btn" disabled title="Owner only">{{ icon('plus') }}New project</button>{% endif %}
 </div>
 {% include "_projects.html" %}
-{% include "_newproject.html" %}
+{% if is_admin %}{% include "_newproject.html" %}{% endif %}
 {% endblock %}

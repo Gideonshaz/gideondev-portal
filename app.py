@@ -117,7 +117,7 @@ def admin_only(fn):
     def wrapped(*args, **kwargs):
         if not session.get("admin"):
             if session.get("staff_id"):
-                return redirect(url_for("team_home"))
+                return redirect(url_for("dashboard"))
             return redirect(url_for("login"))
         return fn(*args, **kwargs)
     return wrapped
@@ -152,6 +152,21 @@ def staff_only(fn):
     return wrapped
 
 
+def portal_user(fn):
+    """Owner or team member. Same pages for both; team members only get their assigned apps."""
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if session.get("admin"):
+            g.staff = None
+            return fn(*args, **kwargs)
+        user = current_staff()
+        if not user:
+            return redirect(url_for("login"))
+        g.staff = user
+        return fn(*args, **kwargs)
+    return wrapped
+
+
 def csrf():
     token = session.get("csrf")
     if not token or not hmac.compare_digest(token, request.form.get("csrf", "")):
@@ -163,7 +178,8 @@ def inject():
     view = request.cookies.get("view")
     if view not in ("desktop", "mobile"):
         view = "auto"
-    return {"csrf": session.get("csrf", ""), "view": view}
+    return {"csrf": session.get("csrf", ""), "view": view,
+            "is_admin": bool(session.get("admin")), "staff": g.get("staff")}
 
 
 @app.get("/view")
@@ -438,7 +454,7 @@ def login():
                     session.clear()
                     session["staff_id"], session["staff_ver"] = row[0], row[3]
                     session["csrf"] = secrets.token_urlsafe(32)
-                    return redirect(url_for("team_home"))
+                    return redirect(url_for("dashboard"))
                 conn.execute("INSERT INTO login_attempts (ip) VALUES (%s)", (ip,))
                 return render_template("login.html", error="Incorrect username or password."), 401
             if hmac.compare_digest(request.form.get("password", ""), os.environ["ADMIN_PASSWORD"]):
@@ -468,7 +484,7 @@ def _initials(name):
     return letters.upper()
 
 
-def _overview(conn, limit):
+def _overview(conn, limit, ids=None):
     rows = conn.execute("""
         SELECT p.slug, p.name, p.is_public,
                (SELECT count(*) FROM releases r WHERE r.project_id=p.id AND NOT r.yanked)
@@ -477,8 +493,12 @@ def _overview(conn, limit):
                (SELECT count(*) FROM licenses l WHERE l.project_id=p.id AND l.revoked_at IS NULL),
                (SELECT count(*) FROM activations a JOIN licenses l ON l.id=a.license_id
                  WHERE l.project_id=p.id),
-               p.description
+               p.description, p.id
         FROM projects p ORDER BY p.name""").fetchall()
+    if ids is not None:
+        rows = [r for r in rows if r[7] in ids]
+    keep = {r[0] for r in rows}
+    big = limit * 20 if ids is not None else limit
     recent_rel = conn.execute("""
         SELECT name, version, channel, at, slug FROM (
           SELECT p.name, r.version, r.channel, r.created_at AS at, p.slug FROM releases r
@@ -488,11 +508,14 @@ def _overview(conn, limit):
                  coalesce(g.published_at, g.first_seen_at), p.slug FROM github_releases g
           JOIN projects p ON p.id=g.project_id
           WHERE g.removed_at IS NULL AND lower(g.repo)=lower(p.github_repo)
-        ) x ORDER BY at DESC LIMIT %s""", (limit,)).fetchall()
+        ) x ORDER BY at DESC LIMIT %s""", (big,)).fetchall()
     recent_act = conn.execute("""
         SELECT p.name, a.device_id, a.last_seen, l.assigned_to, p.slug FROM activations a
         JOIN licenses l ON l.id=a.license_id JOIN projects p ON p.id=l.project_id
-        ORDER BY a.last_seen DESC LIMIT %s""", (limit,)).fetchall()
+        ORDER BY a.last_seen DESC LIMIT %s""", (big,)).fetchall()
+    if ids is not None:
+        recent_rel = [r for r in recent_rel if r[4] in keep][:limit]
+        recent_act = [r for r in recent_act if r[4] in keep][:limit]
     projects = [dict(slug=r[0], name=r[1], is_public=r[2], releases=r[3], licenses=r[4],
                      devices=r[5], description=r[6], art=zlib.crc32(r[0].encode()) % 6,
                      image=project_image(r[0]), initials=_initials(r[1]),
@@ -504,27 +527,31 @@ def _overview(conn, limit):
     return dict(projects=projects, totals=totals, recent_rel=recent_rel, recent_act=recent_act)
 
 
+def _mine():
+    return g.staff["project_ids"] if g.staff else None
+
+
 @app.get("/")
-@admin_only
+@portal_user
 def dashboard():
     with db() as conn:
-        data = _overview(conn, 5)
+        data = _overview(conn, 5, _mine())
     return render_template("dashboard.html", nav="home", **data)
 
 
 @app.get("/projects")
-@admin_only
+@portal_user
 def projects_list():
     with db() as conn:
-        data = _overview(conn, 1)
+        data = _overview(conn, 1, _mine())
     return render_template("projects.html", nav="projects", **data)
 
 
 @app.get("/activity")
-@admin_only
+@portal_user
 def activity():
     with db() as conn:
-        data = _overview(conn, 300)
+        data = _overview(conn, 300, _mine())
     return render_template("activity.html", nav="activity", **data)
 
 
@@ -547,10 +574,12 @@ def project_create():
 
 
 @app.get("/projects/<slug>")
-@admin_only
+@portal_user
 def project_page(slug):
     with db() as conn:
         p = get_project(conn, slug)
+        if g.staff and p["id"] not in g.staff["project_ids"]:
+            abort(404)
         rels = releases_for(conn, p["id"], include_yanked=True)
         lic_rows = conn.execute("""
             SELECT id, key_ciphertext, duration, max_devices, activated_at, expires_at, revoked_at,
@@ -604,13 +633,13 @@ def project_page(slug):
     latest = next((r for r in releases if not r["yanked"]), None)
     gh = []
     with db() as conn:
-        for g in conn.execute("""SELECT tag, name, version, body, prerelease, published_at,
+        for gr in conn.execute("""SELECT tag, name, version, body, prerelease, published_at,
                                         html_url, assets, removed_at
                                  FROM github_releases WHERE project_id=%s
                                  AND lower(repo)=lower(%s)""", (p["id"], p["github_repo"])):
-            gh.append(dict(tag=g[0], name=g[1], version=g[2], body=g[3], prerelease=g[4],
-                           published_at=g[5], html_url=g[6], assets=g[7] or [],
-                           removed_at=g[8]))
+            gh.append(dict(tag=gr[0], name=gr[1], version=gr[2], body=gr[3], prerelease=gr[4],
+                           published_at=gr[5], html_url=gr[6], assets=gr[7] or [],
+                           removed_at=gr[8]))
     gh.sort(key=lambda g: (vkey(g["version"]), g["published_at"] or now), reverse=True)
     live = [g for g in gh if not g["removed_at"]]
     gh_latest = next((g for g in live if not g["prerelease"]), None)
@@ -630,7 +659,7 @@ def project_page(slug):
                            image=project_image(p["slug"]), art=zlib.crc32(p["slug"].encode()) % 6,
                            initials=_initials(p["name"]),
                            open_dialog=request.args.get("open") if request.args.get("open") in
-                           ("key", "release", "github", "details", "portal") else "",
+                           (("key",) if g.staff else ("key", "release", "github", "details", "portal")) else "",
                            tab=request.args.get("tab") if request.args.get("tab") in
                            ("overview", "releases", "keys", "devices", "settings")
                            else ("keys" if (q or status_filter) else "overview"),
@@ -689,52 +718,20 @@ def _team_project(slug):
 @app.get("/team")
 @staff_only
 def team_home():
-    with db() as conn:
-        rows = conn.execute("""SELECT p.slug, p.name,
-               (SELECT count(*) FROM licenses l WHERE l.project_id=p.id AND l.revoked_at IS NULL)
-               FROM projects p WHERE p.id = ANY(%s) ORDER BY p.name""",
-                            (g.staff["project_ids"],)).fetchall()
-    return render_template("team.html", staff=g.staff,
-                           projects=[dict(slug=r[0], name=r[1], key_count=r[2]) for r in rows])
+    return redirect(url_for("dashboard"))
 
 
 @app.get("/team/dashboard")
 @staff_only
 def team_dashboard():
-    """Read-only overview for team members: every app and its releases, but license counts and
-    device lists only for the apps assigned to this member."""
-    mine = g.staff["project_ids"]
-    with db() as conn:
-        data = _overview(conn, 8)
-        ids = {r[1]: r[0] for r in conn.execute("SELECT id, slug FROM projects")}
-        dev_rows = conn.execute("""
-            SELECT p.name, p.slug, l.assigned_to, a.device_id, a.last_seen
-            FROM activations a JOIN licenses l ON l.id=a.license_id
-            JOIN projects p ON p.id=l.project_id
-            WHERE p.id = ANY(%s) ORDER BY a.last_seen DESC LIMIT 300""", (mine,)).fetchall()
-    projects = [dict(slug=p["slug"], name=p["name"], releases=p["releases"],
-                     mine=ids.get(p["slug"]) in mine,
-                     licenses=p["licenses"] if ids.get(p["slug"]) in mine else None,
-                     devices=p["devices"] if ids.get(p["slug"]) in mine else None)
-                for p in data["projects"]]
-    totals = dict(projects=len(projects), releases=sum(p["releases"] for p in projects),
-                  mine=sum(1 for p in projects if p["mine"]),
-                  devices=sum(p["devices"] or 0 for p in projects))
-    return render_template("team_dashboard.html", staff=g.staff, projects=projects,
-                           totals=totals, recent_rel=data["recent_rel"],
-                           devices=[dict(app=r[0], slug=r[1], name=r[2], device=r[3][:14], seen=r[4])
-                                    for r in dev_rows])
+    return redirect(url_for("dashboard"))
 
 
 @app.get("/team/<slug>")
 @staff_only
 def team_project(slug):
-    p = _team_project(slug)
-    q = request.args.get("q", "").strip().lower()[:80]
-    with db() as conn:
-        keys = _key_rows(conn, p["id"], q)
-    return render_template("team_project.html", staff=g.staff, p=p, keys=keys, q=q,
-                           durations=DURATIONS)
+    _team_project(slug)
+    return redirect(_back(slug, "keys"))
 
 
 @app.post("/team/<slug>/licenses")
@@ -743,7 +740,7 @@ def team_generate(slug):
     csrf()
     _team_project(slug)
     _generate_key(slug, g.staff["username"], g.staff["project_ids"])
-    return redirect(url_for("team_project", slug=slug))
+    return redirect(_back(slug, "keys"))
 
 
 @app.post("/team/licenses/<int:license_id>/name")
@@ -758,7 +755,7 @@ def team_key_name(license_id):
         conn.execute("UPDATE licenses SET assigned_to=%s WHERE id=%s",
                      (clean_label(request.form.get("assigned_to"), 80), license_id))
     flash("Name saved.")
-    return redirect(url_for("team_project", slug=row[0]))
+    return redirect(_back(row[0], "keys"))
 
 
 # ---------------------------------------------------------------- owner: manage team accounts

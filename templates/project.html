@@ -84,7 +84,7 @@
   <div class="gd-stat"><span class="gd-sico purple">{{ icon('box') }}</span><div><small>Newer prerelease</small><b>{{ ("v" ~ gh_pre.version) if gh_pre else "—" }}</b><span>{{ "Test build" if gh_pre else "None right now" }}</span></div></div>
   <div class="gd-stat"><span class="gd-sico green">{{ icon('activity') }}</span><div><small>Releases</small><b>{{ live_gh|length if live_gh else releases|length }}</b><span>{{ "From GitHub" if live_gh else "From the portal" }}</span></div></div>
 </div>
-{% if gh_draft %}
+{% if gh_draft and is_admin %}
 <section class="gd-panel"><div class="gd-li"><span class="gd-rico">{{ icon('rocket') }}</span><div class="gd-grow"><b>Draft {{ gh_draft.tag }} in progress</b><br><small>{{ "Ready to publish" if draft_ready else "Waiting for files" }}</small></div>
   <a class="gd-btn" href="{{ url_for('project_page', slug=p.slug, tab='settings', open='release') }}">Continue</a></div></section>
 {% endif %}
@@ -136,14 +136,16 @@
         <td>
           <details class="gd-menu"><summary aria-label="Actions for this key">{{ icon('dots') }}</summary>
             <div class="gd-menupop">
-              <form method="post" action="{{ url_for('license_name', license_id=l.id) }}">
+              <form method="post" action="{{ url_for('license_name' if is_admin else 'team_key_name', license_id=l.id) }}">
                 <input type="hidden" name="csrf" value="{{ csrf }}">
                 <span class="gd-mlabel">Name</span>
                 <input name="assigned_to" value="{{ l.assigned_to }}" maxlength="80" placeholder="No name yet" aria-label="Name">
                 <button class="gd-btn small">Save name</button>
               </form>
+              {% if is_admin %}
               <form method="post" action="{{ url_for('license_reset', license_id=l.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-ghost small">Reset devices</button></form>
               {% if not l.revoked_at %}<form method="post" action="{{ url_for('license_revoke', license_id=l.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-danger small">Revoke key</button></form>{% endif %}
+              {% else %}<button type="button" class="gd-ghost small" disabled title="Owner only">Reset devices</button><button type="button" class="gd-danger small" disabled title="Owner only">Revoke key</button>{% endif %}
             </div>
           </details>
         </td>
@@ -169,7 +171,7 @@
         <td>{{ d.seen.strftime("%b %-d, %Y %H:%M") }}</td>
         <td><span class="gd-badge{{ '' if d.status == 'active' else ' bad' }}">{{ d.status }}</span></td>
         <td><details class="gd-menu"><summary aria-label="Actions for this device">{{ icon('dots') }}</summary>
-          <div class="gd-menupop"><form method="post" action="{{ url_for('license_reset', license_id=d.license_id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-ghost small">Reset this key's devices</button></form></div></details></td>
+          <div class="gd-menupop">{% if is_admin %}<form method="post" action="{{ url_for('license_reset', license_id=d.license_id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-ghost small">Reset this key's devices</button></form>{% else %}<button type="button" class="gd-ghost small" disabled title="Owner only">Reset this key's devices</button>{% endif %}</div></details></td>
       </tr>
     {% else %}
       <tr><td colspan="5" class="gd-muted">No devices have activated yet.</td></tr>
@@ -184,17 +186,17 @@
   <div class="gd-phd"><h3>{{ icon('gear') }}{{ p.name }} settings</h3></div>
   <div class="gd-rows">
     <button type="button" class="gd-row" data-open="dlg-key"><span class="gd-rico">{{ icon('key') }}</span><span class="gd-rtxt"><b>Generate license key</b><small>Create a key for a person or a device</small></span>{{ icon('arrow') }}</button>
-    <button type="button" class="gd-row" data-open="dlg-release"><span class="gd-rico">{{ icon('rocket') }}</span><span class="gd-rtxt"><b>Create release</b><small>{{ "Draft " ~ gh_draft.tag ~ " in progress" if gh_draft else "Make a draft release on GitHub" }}</small></span>{{ icon('arrow') }}</button>
-    <button type="button" class="gd-row" data-open="dlg-github"><span class="gd-rico">{{ icon('link') }}</span><span class="gd-rtxt"><b>GitHub connection</b><small>{{ p.github_repo if p.github_repo else "Not connected to a repository" }}{% if p.github_repo %} · last sync {{ p.gh_last_sync_at.strftime("%b %-d, %H:%M UTC") if p.gh_last_sync_at else "never" }}{% endif %}</small></span>{% if p.github_repo %}<span class="gd-badge{{ '' if p.gh_sync_ok else (' bad' if p.gh_sync_ok == false else ' mute') }} gd-state">{{ "connected" if p.gh_sync_ok else ("sync failed" if p.gh_sync_ok == false else "not synced") }}</span>{% endif %}{{ icon('arrow') }}</button>
-    <button type="button" class="gd-row" data-open="dlg-details"><span class="gd-rico">{{ icon('edit') }}</span><span class="gd-rtxt"><b>Project details</b><small>Name, description, repository link, public listing</small></span>{{ icon('arrow') }}</button>
-    <button type="button" class="gd-row" data-open="dlg-portal"><span class="gd-rico">{{ icon('box') }}</span><span class="gd-rtxt"><b>Portal-managed releases</b><small>Advanced. Your apps update from GitHub, so you rarely need this</small></span>{{ icon('arrow') }}</button>
+    <button type="button" class="gd-row" {% if is_admin %}data-open="dlg-release"{% else %}disabled title="Owner only"{% endif %}><span class="gd-rico">{{ icon('rocket') }}</span><span class="gd-rtxt"><b>Create release</b><small>{{ "Draft " ~ gh_draft.tag ~ " in progress" if gh_draft else "Make a draft release on GitHub" }}</small></span>{{ icon('arrow') }}</button>
+    <button type="button" class="gd-row" {% if is_admin %}data-open="dlg-github"{% else %}disabled title="Owner only"{% endif %}><span class="gd-rico">{{ icon('link') }}</span><span class="gd-rtxt"><b>GitHub connection</b><small>{{ p.github_repo if p.github_repo else "Not connected to a repository" }}{% if p.github_repo %} · last sync {{ p.gh_last_sync_at.strftime("%b %-d, %H:%M UTC") if p.gh_last_sync_at else "never" }}{% endif %}</small></span>{% if p.github_repo %}<span class="gd-badge{{ '' if p.gh_sync_ok else (' bad' if p.gh_sync_ok == false else ' mute') }} gd-state">{{ "connected" if p.gh_sync_ok else ("sync failed" if p.gh_sync_ok == false else "not synced") }}</span>{% endif %}{{ icon('arrow') }}</button>
+    <button type="button" class="gd-row" {% if is_admin %}data-open="dlg-details"{% else %}disabled title="Owner only"{% endif %}><span class="gd-rico">{{ icon('edit') }}</span><span class="gd-rtxt"><b>Project details</b><small>Name, description, repository link, public listing</small></span>{{ icon('arrow') }}</button>
+    <button type="button" class="gd-row" {% if is_admin %}data-open="dlg-portal"{% else %}disabled title="Owner only"{% endif %}><span class="gd-rico">{{ icon('box') }}</span><span class="gd-rtxt"><b>Portal-managed releases</b><small>Advanced. Your apps update from GitHub, so you rarely need this</small></span>{{ icon('arrow') }}</button>
   </div>
 </section>
 
 <dialog class="gd-dialog" id="dlg-key"{% if open_dialog == "key" %} data-autoopen{% endif %}>
   <div class="gd-dhead"><h3>{{ icon('key') }}Generate license key</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
   <p class="gd-dsub">For {{ p.name }}. The new key appears on the License Keys tab.</p>
-  <form method="post" action="{{ url_for('license_generate', slug=p.slug) }}">
+  <form method="post" action="{{ url_for('license_generate' if is_admin else 'team_generate', slug=p.slug) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>Name <input name="assigned_to" maxlength="80" placeholder="Whose key is this?"></label>
     <div class="row">
@@ -205,6 +207,7 @@
   </form>
 </dialog>
 
+{% if is_admin %}
 <dialog class="gd-dialog gd-wide" id="dlg-release"{% if open_dialog == "release" %} data-autoopen{% endif %}>
   <div class="gd-dhead"><h3>{{ icon('rocket') }}Create release</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
   {% if not p.github_repo %}
@@ -307,5 +310,6 @@
     <div class="gd-actions"><button class="gd-btn">Publish</button><button type="button" class="gd-ghost" data-close>Cancel</button></div>
   </form>
 </dialog>
+{% endif %}
 {% endif %}
 {% endblock %}

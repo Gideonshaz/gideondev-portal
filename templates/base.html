@@ -1,4 +1,4 @@
-{% from "_icons.html" import icon %}<!doctype html>
+{% from "_icons.html" import icon %}{% set gdui = session.get('admin') or session.get('staff_id') %}<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -11,8 +11,8 @@
   {% elif view == "auto" %}<link rel="stylesheet" media="(min-width: 960px)" href="{{ url_for('static', filename='desktop.css') }}">{% endif %}
   <link rel="stylesheet" href="{{ url_for('static', filename='ui.css') }}">
 </head>
-<body{% if session.get('admin') %} class="gd"{% endif %}>
-  {% if session.get('admin') %}
+<body{% if gdui %} class="gd"{% endif %}>
+  {% if gdui %}
   {% set active = nav|default('') %}
   <header class="gd-nav">
     <div class="gd-nav-in">
@@ -21,10 +21,12 @@
         <a class="{{ 'on' if active == 'home' }}" href="{{ url_for('dashboard') }}">{{ icon('home') }}Home</a>
         <a class="{{ 'on' if active == 'projects' }}" href="{{ url_for('projects_list') }}">{{ icon('projects') }}Projects</a>
         <a class="{{ 'on' if active == 'activity' }}" href="{{ url_for('activity') }}">{{ icon('activity') }}Activity</a>
-        <button type="button" class="gd-navbtn" data-open="dlg-global">{{ icon('gear') }}Settings</button>
+        {% if is_admin %}<button type="button" class="gd-navbtn" data-open="dlg-global">{{ icon('gear') }}Settings</button>
+        {% else %}<button type="button" class="gd-navbtn" disabled title="Owner only">{{ icon('gear') }}Settings</button>{% endif %}
       </nav>
       <div class="gd-user">
-        <span class="gd-avatar">GD</span><span class="gd-who"><b>Gideon</b><small>Administrator</small></span>
+        {% if is_admin %}<span class="gd-avatar">GD</span><span class="gd-who"><b>Gideon</b><small>Administrator</small></span>
+        {% else %}<span class="gd-avatar">{{ staff.username[:2]|upper }}</span><span class="gd-who"><b>{{ staff.username|capitalize }}</b><small>Team member</small></span>{% endif %}
         <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-iconbtn" title="Log out" aria-label="Log out">{{ icon('logout') }}</button></form>
       </div>
     </div>
@@ -49,7 +51,7 @@
   </nav>
   {% endif %}
   {% endif %}
-  <main{% if session.get('admin') %} class="gd-main"{% endif %}>
+  <main{% if gdui %} class="gd-main"{% endif %}>
     {% with messages = get_flashed_messages() %}
       {% for m in messages %}<p class="flash">{{ m }}</p>{% endfor %}
     {% endwith %}
@@ -60,14 +62,15 @@
       <a class="{{ 'on' if view == 'mobile' }}" href="{{ url_for('set_view', mode='mobile', next=request.full_path.rstrip('?')) }}">Mobile</a>
     </p>
   </main>
-  {% if session.get('admin') %}
+  {% if gdui %}
   <nav class="gd-bottom" aria-label="Main">
     <a class="{{ 'on' if active == 'home' }}" href="{{ url_for('dashboard') }}">{{ icon('home') }}<span>Home</span></a>
     <a class="{{ 'on' if active == 'projects' }}" href="{{ url_for('projects_list') }}">{{ icon('projects') }}<span>Projects</span></a>
     <a class="{{ 'on' if active == 'activity' }}" href="{{ url_for('activity') }}">{{ icon('activity') }}<span>Activity</span></a>
-    <button type="button" data-open="dlg-global">{{ icon('gear') }}<span>Settings</span></button>
+    {% if is_admin %}<button type="button" data-open="dlg-global">{{ icon('gear') }}<span>Settings</span></button>
+    {% else %}<button type="button" disabled title="Owner only">{{ icon('gear') }}<span>Settings</span></button>{% endif %}
   </nav>
-  <dialog class="gd-dialog" id="dlg-global">
+  {% if is_admin %}<dialog class="gd-dialog" id="dlg-global">
     <div class="gd-dhead"><h3>{{ icon('gear') }}Global Settings</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
     <p class="gd-dsub">Connections and accounts shared by every project. Per-project settings are inside each project.</p>
     <div class="gd-rows">
@@ -75,7 +78,7 @@
       <a class="gd-row" href="{{ url_for('users_page') }}"><span class="gd-rico">{{ icon('users') }}</span><span class="gd-rtxt"><b>Team accounts</b><small>People who can generate keys for chosen projects</small></span>{{ icon('arrow') }}</a>
       <a class="gd-row" href="{{ url_for('scheduler.page') }}"><span class="gd-rico">{{ icon('clock') }}</span><span class="gd-rtxt"><b>LIVE scheduler</b><small>Affiliate LIVE GMV Max schedules</small></span>{{ icon('arrow') }}</a>
     </div>
-  </dialog>
+  </dialog>{% endif %}
   {% endif %}
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </body>

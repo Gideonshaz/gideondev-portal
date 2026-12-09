@@ -22,18 +22,19 @@ def team(admin):
     c = portal.app.test_client()
     c.environ_base["wsgi.url_scheme"] = "https"
     r = c.post("/login", data={"username": "ahmad", "password": "correct-horse-1"})
-    assert r.status_code == 302 and r.headers["Location"].endswith("/team")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/")
     return c
 
 
 def test_team_member_sees_only_assigned_apps(team):
-    home = team.get("/team").get_data(as_text=True)
-    assert "GatePassKiosk" in home and "GatePassSecurity" in home
-    assert "Secret App" not in home and "HR" not in home
-    assert "0 keys" in home and "built-in" not in home
-    assert team.get("/team/gatepasskiosk").status_code == 200
-    assert team.get("/team/secret-app").status_code == 404
-    assert team.get("/team/gatepasshrdashboard").status_code == 404
+    for path in ("/", "/projects"):
+        home = team.get(path).get_data(as_text=True)
+        assert "GatePassKiosk" in home and "GatePassSecurity" in home
+        assert "Secret App" not in home and "GatePassHRDashboard" not in home
+    assert team.get("/projects/gatepasskiosk").status_code == 200
+    assert team.get("/projects/secret-app").status_code == 404
+    assert team.get("/projects/gatepasshrdashboard").status_code == 404
+    assert "Secret App" not in team.get("/activity").get_data(as_text=True)
 
 
 def test_team_member_can_generate_list_and_name_keys(team, admin):
@@ -42,7 +43,7 @@ def test_team_member_can_generate_list_and_name_keys(team, admin):
     with portal.db() as conn:
         row = conn.execute("SELECT id, assigned_to, created_by, max_devices, project_id FROM licenses ORDER BY id DESC LIMIT 1").fetchone()
     assert row[1:4] == ("Front gate", "ahmad", 2) and row[4] == project_id("gatepasskiosk")
-    page = team.get("/team/gatepasskiosk").get_data(as_text=True)
+    page = team.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
     assert "GP-" in page and 'value="Front gate"' in page
     post(team, f"/team/licenses/{row[0]}/name", assigned_to="Lobby")
     with portal.db() as conn:
@@ -50,7 +51,7 @@ def test_team_member_can_generate_list_and_name_keys(team, admin):
     # the owner sees who made it
     assert "made by ahmad" in admin.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
     # search works
-    assert "No keys match." in team.get("/team/gatepasskiosk?q=zzz").get_data(as_text=True)
+    assert "No keys match." in team.get("/projects/gatepasskiosk?tab=keys&q=zzz").get_data(as_text=True)
 
 
 def test_team_member_cannot_touch_other_apps(team, admin):
@@ -64,36 +65,39 @@ def test_team_member_cannot_touch_other_apps(team, admin):
     with portal.db() as conn:
         assert conn.execute("SELECT count(*) FROM licenses").fetchone()[0] == before
         assert conn.execute("SELECT assigned_to FROM licenses WHERE id=%s", (lid,)).fetchone()[0] != "hacked"
-    assert other not in team.get("/team/gatepasskiosk").get_data(as_text=True)
+    assert other not in team.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
 
 
-def test_team_member_is_kept_out_of_every_admin_page(team, admin):
+def test_team_member_is_kept_out_of_owner_only_actions(team, admin):
     make_key(admin)
     with portal.db() as conn:
         lid = conn.execute("SELECT id FROM licenses ORDER BY id DESC LIMIT 1").fetchone()[0]
-    for path in ("/", "/projects", "/activity", "/github", "/users", "/projects/gatepasskiosk",
-                 "/projects/gatepasskiosk?tab=keys"):
+    for path in ("/github", "/users"):
         r = team.get(path)
-        assert r.status_code == 302 and r.headers["Location"].endswith("/team"), path
+        assert r.status_code == 302 and r.headers["Location"].endswith("/"), path
     for path in (f"/licenses/{lid}/revoke", f"/licenses/{lid}/reset-devices", f"/licenses/{lid}/name",
                  "/projects/gatepasskiosk/licenses", "/projects/gatepasskiosk/releases",
-                 "/projects/gatepasskiosk/edit", "/projects/gatepasskiosk/github/sync", "/users"):
+                 "/projects/gatepasskiosk/edit", "/projects/gatepasskiosk/github/sync", "/users", "/projects"):
         r = post(team, path, duration="1 year", max_devices="1", assigned_to="x", username="evil",
                  password="0123456789", name="x", version="9.9.9")
-        assert r.status_code == 302 and r.headers["Location"].endswith("/team"), path
+        assert r.status_code == 302 and r.headers["Location"].endswith("/"), path
     with portal.db() as conn:
         assert conn.execute("SELECT revoked_at FROM licenses WHERE id=%s", (lid,)).fetchone()[0] is None
         assert conn.execute("SELECT count(*) FROM team_users").fetchone()[0] == 1
-    page = team.get("/team/gatepasskiosk").get_data(as_text=True)
-    for word in ("Revoke", "Reset devices", "Releases", "GitHub", "bottomnav"):
-        assert word not in page
+    # same interface as the owner, but owner-only buttons are disabled and their forms are absent
+    page = team.get("/projects/gatepasskiosk?tab=settings").get_data(as_text=True)
+    assert 'class="gd"' in page and "Owner only" in page and 'id="dlg-key"' in page
+    for gone in ('id="dlg-github"', 'id="dlg-release"', 'id="dlg-portal"', 'id="dlg-global"', "/users"):
+        assert gone not in page
+    keys = team.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
+    assert "/revoke" not in keys and "reset-devices" not in keys
 
 
 def test_team_routes_need_csrf_and_login(team):
     assert team.post("/team/gatepasskiosk/licenses", data={"duration": "1 year", "max_devices": "1"}).status_code == 403
     anon = portal.app.test_client()
     anon.environ_base["wsgi.url_scheme"] = "https"
-    assert "/login" in anon.get("/team").headers["Location"]
+    assert "/login" in anon.get("/").headers["Location"]
     assert "/login" in anon.post("/team/gatepasskiosk/licenses").headers["Location"]
 
 
@@ -101,13 +105,13 @@ def test_disable_and_password_change_sign_out_immediately(team, admin):
     with portal.db() as conn:
         uid = conn.execute("SELECT id FROM team_users").fetchone()[0]
     post(admin, f"/users/{uid}/active", active="0")
-    assert "/login" in team.get("/team").headers["Location"]
+    assert "/login" in team.get("/").headers["Location"]
     r = team.post("/login", data={"username": "ahmad", "password": "correct-horse-1"})
     assert r.status_code == 401
     post(admin, f"/users/{uid}/active", active="1")
     assert team.post("/login", data={"username": "ahmad", "password": "correct-horse-1"}).status_code == 302
     post(admin, f"/users/{uid}/password", password="new-password-22")
-    assert "/login" in team.get("/team").headers["Location"]
+    assert "/login" in team.get("/").headers["Location"]
     assert team.post("/login", data={"username": "ahmad", "password": "correct-horse-1"}).status_code == 401
     assert team.post("/login", data={"username": "ahmad", "password": "new-password-22"}).status_code == 302
 
@@ -116,8 +120,8 @@ def test_access_can_be_changed(team, admin):
     with portal.db() as conn:
         uid = conn.execute("SELECT id FROM team_users").fetchone()[0]
     admin.post(f"/users/{uid}/projects", data={"csrf": token(admin), "project_ids": [str(project_id("gatepasshrdashboard"))]})
-    assert team.get("/team/gatepasskiosk").status_code == 404
-    assert team.get("/team/gatepasshrdashboard").status_code == 200
+    assert team.get("/projects/gatepasskiosk").status_code == 404
+    assert team.get("/projects/gatepasshrdashboard").status_code == 200
 
 
 def test_owner_login_unchanged_and_bad_logins_rejected(client):

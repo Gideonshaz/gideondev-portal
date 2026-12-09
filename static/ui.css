@@ -265,3 +265,6 @@ body.gd .gd-mini .gd-photo.gd-raster { width: 70%; }
     -webkit-mask-image: linear-gradient(to right, transparent, #000 16%); mask-image: linear-gradient(to right, transparent, #000 16%); }
   body.gd .gd-banner .gd-photo.gd-raster { width: 64%; object-position: 85% center; }
 }
+
+body.gd button.gd-row:disabled, body.gd .gd-navbtn:disabled, body.gd .gd-bottom button:disabled, body.gd .gd-btn:disabled, body.gd .gd-ghost:disabled, body.gd .gd-danger:disabled { opacity: .4; cursor: not-allowed; filter: saturate(.5); pointer-events: auto; }
+body.gd button.gd-row:disabled:hover { transform: none; }
