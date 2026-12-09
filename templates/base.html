@@ -16,7 +16,7 @@
   {% set active = nav|default('') %}
   <header class="gd-nav">
     <div class="gd-nav-in">
-      <a class="gd-brand" href="{{ url_for('dashboard') }}"><span class="gd-mark">G</span><span><b>GideonDev</b><small>Software Portal</small></span></a>
+      <a class="gd-brand" href="{{ url_for('dashboard') }}"><span class="gd-mark">GD</span><span><b>GideonDev</b><small>Software Portal</small></span></a>
       <nav class="gd-links" aria-label="Main">
         <a class="{{ 'on' if active == 'home' }}" href="{{ url_for('dashboard') }}">{{ icon('home') }}Home</a>
         <a class="{{ 'on' if active == 'projects' }}" href="{{ url_for('projects_list') }}">{{ icon('projects') }}Projects</a>
@@ -24,7 +24,7 @@
         <button type="button" class="gd-navbtn" data-open="dlg-global">{{ icon('gear') }}Settings</button>
       </nav>
       <div class="gd-user">
-        <span class="gd-avatar">G</span><span class="gd-who"><b>Gideon</b><small>Administrator</small></span>
+        <span class="gd-avatar">GD</span><span class="gd-who"><b>Gideon</b><small>Administrator</small></span>
         <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="gd-iconbtn" title="Log out" aria-label="Log out">{{ icon('logout') }}</button></form>
       </div>
     </div>

@@ -1,6 +1,8 @@
 {% from "_icons.html" import icon %}
+{% set ps = projects|sort(attribute="active,licenses,devices", reverse=true) %}
 <div class="gd-cards">
-{% for p in projects %}
+{% for p in ps[:2] %}
+
   <a class="gd-pcard" href="{{ url_for('project_page', slug=p.slug) }}">
     <div class="gd-art art-{{ p.art }}"></div>
     {% if p.image %}<img class="gd-photo" src="{{ url_for('static', filename=p.image) }}" alt="">{% endif %}
@@ -21,3 +23,21 @@
   <div class="gd-empty gd-span">No projects yet. Use “New project” to add your first one.</div>
 {% endfor %}
 </div>
+{% if ps|length > 2 %}
+<div class="gd-sec gd-sec2"><h2>{{ icon('box') }}More Projects</h2></div>
+<div class="gd-minis">
+{% for p in ps[2:] %}
+  <a class="gd-mini" href="{{ url_for('project_page', slug=p.slug) }}">
+    <div class="gd-art art-{{ p.art }}"></div>
+    {% if p.image %}<img class="gd-photo" src="{{ url_for('static', filename=p.image) }}" alt="">{% endif %}
+    <div class="gd-shade"></div>
+    <div class="gd-mbody">
+      <span class="gd-picon">{{ p.initials }}</span>
+      <h4>{{ p.name }}</h4>
+      <span class="gd-badge{{ '' if p.active else ' mute' }}">{{ "Active" if p.active else "New" }}</span>
+      <div class="gd-mstats"><span>{{ icon('rocket') }}{{ p.releases }}</span><span>{{ icon('key') }}{{ p.licenses }}</span><span>{{ icon('monitor') }}{{ p.devices }}</span></div>
+    </div>
+  </a>
+{% endfor %}
+</div>
+{% endif %}
