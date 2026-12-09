@@ -1,5 +1,5 @@
 {% from "_icons.html" import icon %}
-{% set ps = projects|sort(attribute="active,licenses,devices", reverse=true) %}
+{% set ps = projects|sort(attribute="rank,active,licenses,devices", reverse=true) %}
 <div class="gd-cards">
 {% for p in ps[:2] %}
 

@@ -229,7 +229,16 @@ def _back(slug, tab, open_=None):
     return url_for("project_page", slug=slug, **args)
 
 
-PROJECT_IMAGE_EXT = ("jpg", "jpeg", "png", "webp")
+PROJECT_IMAGE_EXT = ("svg", "jpg", "jpeg", "png", "webp")
+
+
+def _rank(slug):
+    """Featured order on Home: Gate Pass kiosk first, then HY Enhance Studio."""
+    if slug == "gatepasskiosk":
+        return 3
+    if slug.startswith("hy"):
+        return 2
+    return 1
 
 
 def project_image(slug):
@@ -487,7 +496,8 @@ def _overview(conn, limit):
     projects = [dict(slug=r[0], name=r[1], is_public=r[2], releases=r[3], licenses=r[4],
                      devices=r[5], description=r[6], art=zlib.crc32(r[0].encode()) % 6,
                      image=project_image(r[0]), initials=_initials(r[1]),
-                     active=bool(r[3] or r[4])) for r in rows]
+                     active=bool(r[3] or r[4]),
+                     rank=_rank(r[0])) for r in rows]
     totals = dict(projects=len(projects), key_count=sum(p["licenses"] for p in projects),
                   devices=sum(p["devices"] for p in projects),
                   releases=sum(p["releases"] for p in projects))

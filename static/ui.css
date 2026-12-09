@@ -252,3 +252,5 @@ body.gd .gd-mark { letter-spacing: -1.5px; font-size: 19px; }
 body.gd .gd-avatar { font-size: 12px; letter-spacing: -.5px; }
 body.gd .gd-hero-g { font-size: 170px; letter-spacing: -14px; }
 body.gd .gd-hero-g { right: 150px; }
+body.gd .gd-hero-g { padding-right: .14em; }
+@media (max-width: 899px) { body.gd .gd-photo { object-position: 78% center; } }
