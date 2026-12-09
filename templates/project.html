@@ -10,7 +10,7 @@
 
 <section class="gd-banner">
   <div class="gd-art art-{{ art }}"></div>
-  {% if image %}<img class="gd-photo" src="{{ url_for('static', filename=image) }}" alt="">{% endif %}
+  {% if image %}<img class="gd-photo{{ ' gd-raster' if not image.endswith('.svg') }}" src="{{ url_for('static', filename=image) }}" alt="">{% endif %}
   <div class="gd-shade"></div>
   <div class="gd-pbody">
     <span class="gd-picon">{{ initials }}</span>

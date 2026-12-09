@@ -5,7 +5,7 @@
 
   <a class="gd-pcard" href="{{ url_for('project_page', slug=p.slug) }}">
     <div class="gd-art art-{{ p.art }}"></div>
-    {% if p.image %}<img class="gd-photo" src="{{ url_for('static', filename=p.image) }}" alt="">{% endif %}
+    {% if p.image %}<img class="gd-photo{{ ' gd-raster' if not p.image.endswith('.svg') }}" src="{{ url_for('static', filename=p.image) }}" alt="">{% endif %}
     <div class="gd-shade"></div>
     <div class="gd-pbody">
       <div class="gd-phead"><span class="gd-picon">{{ p.initials }}</span><h3>{{ p.name }}</h3></div>
@@ -29,7 +29,7 @@
 {% for p in ps[2:] %}
   <a class="gd-mini" href="{{ url_for('project_page', slug=p.slug) }}">
     <div class="gd-art art-{{ p.art }}"></div>
-    {% if p.image %}<img class="gd-photo" src="{{ url_for('static', filename=p.image) }}" alt="">{% endif %}
+    {% if p.image %}<img class="gd-photo{{ ' gd-raster' if not p.image.endswith('.svg') }}" src="{{ url_for('static', filename=p.image) }}" alt="">{% endif %}
     <div class="gd-shade"></div>
     <div class="gd-mbody">
       <span class="gd-picon">{{ p.initials }}</span>

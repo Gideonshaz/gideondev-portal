@@ -254,3 +254,7 @@ body.gd .gd-hero-g { font-size: 170px; letter-spacing: -14px; }
 body.gd .gd-hero-g { right: 150px; }
 body.gd .gd-hero-g { padding-right: .14em; }
 @media (max-width: 899px) { body.gd .gd-photo { object-position: 78% center; } }
+/* real photos: sit on the right so the card text stays readable */
+body.gd .gd-photo.gd-raster { left: auto; right: 0; width: 62%; -webkit-mask-image: linear-gradient(to right, transparent, #000 38%); mask-image: linear-gradient(to right, transparent, #000 38%); object-position: center; }
+body.gd .gd-mini .gd-photo.gd-raster { width: 70%; }
+@media (max-width: 899px) { body.gd .gd-photo.gd-raster { width: 100%; opacity: .55; -webkit-mask-image: none; mask-image: none; } }
