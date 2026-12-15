@@ -75,6 +75,10 @@
     <p class="gd-dsub">Connections and accounts shared by every project. Per-project settings are inside each project.</p>
     <div class="gd-rows">
       <a class="gd-row" href="{{ url_for('github_page') }}"><span class="gd-rico">{{ icon('link') }}</span><span class="gd-rtxt"><b>GitHub connection</b><small>Repository access for releases and updates</small></span>{{ icon('arrow') }}</a>
+      <form method="post" action="{{ url_for('github_sync_all') }}" class="gd-rowform">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="gd-row"><span class="gd-rico">{{ icon('rocket') }}</span><span class="gd-rtxt"><b>Sync all projects</b><small>Import releases from GitHub for every connected project</small></span>{{ icon('arrow') }}</button>
+      </form>
       <a class="gd-row" href="{{ url_for('users_page') }}"><span class="gd-rico">{{ icon('users') }}</span><span class="gd-rtxt"><b>Team accounts</b><small>People who can generate keys for chosen projects</small></span>{{ icon('arrow') }}</a>
       <a class="gd-row" href="{{ url_for('scheduler.page') }}"><span class="gd-rico">{{ icon('clock') }}</span><span class="gd-rtxt"><b>LIVE scheduler</b><small>Affiliate LIVE GMV Max schedules</small></span>{{ icon('arrow') }}</a>
     </div>

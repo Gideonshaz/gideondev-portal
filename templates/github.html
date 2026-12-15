@@ -10,6 +10,10 @@
     <p>GitHub app <b>{{ app_row.slug }}</b> has access to {{ repos|length }} {{ "repository" if repos|length == 1 else "repositories" }}:</p>
     <ul class="assets">{% for r in repos %}<li><span>{{ r }}</span></li>{% else %}<li class="muted">None selected yet.</li>{% endfor %}</ul>
     <p class="muted">Repositories stay private. To add or remove repositories, use “Choose repositories”.</p>
+    {% if missing %}
+    <p class="flash">{{ missing|length }} project{{ "" if missing|length == 1 else "s" }} point at a repository the app cannot see yet, so {{ "its releases" if missing|length == 1 else "their releases" }} will not import. Add {{ "it" if missing|length == 1 else "them" }} with “Choose repositories on GitHub” below:</p>
+    <ul class="assets">{% for name, repo in missing %}<li><span>{{ name }}</span><span class="muted">{{ repo }}</span></li>{% endfor %}</ul>
+    {% endif %}
     <p><a class="btn ghostlink" href="https://github.com/apps/{{ app_row.slug }}/installations/new" rel="noopener noreferrer">Choose repositories on GitHub</a></p>
   {% elif app_row %}
     <h2>Connection problem <span class="tag bad">not working</span></h2>

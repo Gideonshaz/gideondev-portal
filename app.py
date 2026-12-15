@@ -900,10 +900,16 @@ def github_page():
         "default_permissions": {"contents": "write", "metadata": "read"},
         "default_events": ["release"],
     }
+    have = {r.lower() for r in repos}
+    with db() as conn:
+        missing = [(r[0], r[1]) for r in conn.execute(
+            """SELECT name, github_repo FROM projects
+               WHERE coalesce(github_repo, '') <> '' ORDER BY name""").fetchall()
+            if r[1].lower() not in have]
     session["gh_state"] = secrets.token_urlsafe(24)
     request.github_form = True
     return render_template("github.html", app_row=app_row, repos=repos, error=error,
-                           env_token=bool(github_sync.env_token()),
+                           env_token=bool(github_sync.env_token()), missing=missing,
                            manifest=json.dumps(manifest), state=session["gh_state"])
 
 
@@ -1143,6 +1149,33 @@ def project_github_sync(slug):
         ok, msg = github_sync.sync_project(conn, p, fernet)
     flash(("Sync complete: " if ok else "Sync failed: ") + msg)
     return redirect(_back(slug, "settings", "github"))
+
+
+@app.post("/github/sync-all")
+@admin_only
+def github_sync_all():
+    """Import releases for every project that has a repository connected."""
+    csrf()
+    done, failed = 0, []
+    with db() as conn:
+        slugs = [r[0] for r in conn.execute(
+            """SELECT slug FROM projects WHERE coalesce(github_repo, '') <> ''
+               ORDER BY name""").fetchall()]
+        for slug in slugs:
+            p = get_project(conn, slug)
+            ok, msg = github_sync.sync_project(conn, p, fernet)
+            if ok:
+                done += 1
+            else:
+                failed.append(p["name"])
+    if not slugs:
+        flash("No project has a GitHub repository connected yet.")
+    elif failed:
+        flash("Synced %d of %d projects. Failed: %s%s"
+              % (done, len(slugs), ", ".join(failed[:8]), "…" if len(failed) > 8 else ""))
+    else:
+        flash("Synced %d project%s." % (done, "" if done == 1 else "s"))
+    return redirect(url_for("github_page"))
 
 
 @app.post("/api/github/webhook")

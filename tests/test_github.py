@@ -7,7 +7,7 @@ import pytest
 
 import app as portal
 import github_sync
-from conftest import post
+from conftest import post, token
 
 
 def rel(gid, tag, body="notes", pre=False, draft=False, assets=(("Setup.exe", 2048),), name=None):
@@ -212,3 +212,30 @@ def test_dashboard_shows_github_releases(admin, fake_github):
     recent = admin.get("/projects/gatepasskiosk").get_data(as_text=True)
     assert "1.2.0" in recent and "prerelease" in recent and "1.0.0" in recent
     assert "No releases yet" not in recent
+
+
+def test_sync_all_syncs_every_connected_project(admin, fake_github):
+    fake_github["releases"] = [rel(1, "v1.0.0")]
+    connect(admin)
+    connect(admin, repo="Gideonshaz/TIGGES-GatePassSecurity", slug="gatepasssecurity")
+    fake_github["calls"] = 0
+    r = admin.post("/github/sync-all", data={"csrf": token(admin)})
+    assert r.status_code == 302 and r.headers["Location"].endswith("/github")
+    assert fake_github["calls"] == 2
+    assert gh_rows("gatepasskiosk") and gh_rows("gatepasssecurity")
+    page = admin.get("/github").get_data(as_text=True)
+    assert "Synced 2 projects." in page
+
+    # a repository that errors is reported by name, the others still sync
+    fake_github["fail"] = "401 Unauthorized"
+    admin.post("/github/sync-all", data={"csrf": token(admin)})
+    page = admin.get("/github").get_data(as_text=True)
+    assert "Synced 0 of 2 projects." in page and "GatePassKiosk" in page
+
+
+def test_sync_all_is_owner_only_and_needs_csrf(admin):
+    assert admin.post("/github/sync-all").status_code == 403          # no csrf
+    anon = portal.app.test_client()
+    anon.environ_base["wsgi.url_scheme"] = "https"
+    assert anon.post("/github/sync-all").status_code == 302           # to login
+    assert 'action="/github/sync-all"' in admin.get("/").get_data(as_text=True)

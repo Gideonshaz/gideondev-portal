@@ -268,3 +268,39 @@ body.gd .gd-mini .gd-photo.gd-raster { width: 70%; }
 
 body.gd button.gd-row:disabled, body.gd .gd-navbtn:disabled, body.gd .gd-bottom button:disabled, body.gd .gd-btn:disabled, body.gd .gd-ghost:disabled, body.gd .gd-danger:disabled { opacity: .4; cursor: not-allowed; filter: saturate(.5); pointer-events: auto; }
 body.gd button.gd-row:disabled:hover { transform: none; }
+
+body.gd .gd-rowform { display: contents; }
+body.gd .gd-rowform button.gd-row { width: 100%; }
+
+/* ---- legacy pages (GitHub connection, Team accounts, LIVE scheduler) in the portal theme ---- */
+body.gd p.sub { color: #99a2d0; font-size: 15px; margin: 0 0 22px; }
+body.gd .flash { background: #141b44; color: #dfe4ff; border: 1px solid #2b3670; border-left: 4px solid #7c4dff; border-radius: 14px; padding: 13px 16px; }
+body.gd .card { background: #0e1235; border: 1px solid #1a2150; border-radius: 20px; padding: 22px; margin: 0 0 18px; box-shadow: none; color: #dfe4ff; }
+body.gd .card::before { display: none; }
+body.gd .card h2 { margin: 0 0 10px; font-size: 19px; color: #fff; }
+body.gd .card p { color: #c2c9f0; }
+body.gd .muted, body.gd .card .muted { color: #8a93c4; }
+body.gd .card a { color: #a9b6ff; }
+body.gd .card code, body.gd code { background: #0a0f2a; border: 1px solid #222a5e; color: #cfe0ff; border-radius: 8px; padding: 2px 7px; }
+body.gd .tag { background: #141b44; border: 1px solid #2b3670; color: #c7d0ff; }
+body.gd .tag.good { background: #11301f; border-color: #1f6b52; color: #4ade80; }
+body.gd .tag.bad { background: #2a1120; border-color: #7a2438; color: #ff9aa8; }
+body.gd .tag.warn { background: #2e2410; border-color: #6b561f; color: #fbbf24; }
+body.gd .assets { list-style: none; margin: 10px 0; padding: 0; }
+body.gd .assets li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 2px; border-top: 1px solid #1a2150; color: #dfe4ff; font-size: 14px; }
+body.gd .assets li:first-child { border-top: 0; }
+body.gd .assets li form { margin: 0; }
+body.gd .card label { color: #cfd6ff; font-size: 13px; }
+body.gd .card label.check { color: #dfe4ff; font-weight: 500; }
+body.gd .card input, body.gd .card select, body.gd .card textarea { background: #0a0f2a; color: #e8ecff; border: 1px solid #222a5e; border-radius: 12px; padding: 12px 14px; }
+body.gd .card input::placeholder, body.gd .card textarea::placeholder { color: #6b74a8; }
+body.gd .card input:focus, body.gd .card select:focus, body.gd .card textarea:focus { background: #0a0f2a; border-color: #8b5cf6; box-shadow: 0 0 0 3px rgba(139, 92, 246, .25); }
+body.gd .card input[type=checkbox] { width: 20px; height: 20px; accent-color: #8b5cf6; }
+body.gd .card button, body.gd .card .btn { min-height: 44px; padding: 11px 18px; border-radius: 13px; border: 0; font-weight: 700; color: #fff; background: linear-gradient(135deg, #7c4dff, #3b82f6); box-shadow: none; }
+body.gd .card button:hover, body.gd .card .btn:hover { filter: brightness(1.1); background: linear-gradient(135deg, #7c4dff, #3b82f6); }
+body.gd .card button.ghost, body.gd .card a.btn.ghostlink { border: 1px solid #2b3670; color: #c7d0ff; background: #141b44; }
+body.gd .card button.ghost:hover, body.gd .card a.btn.ghostlink:hover { background: #1c2558; }
+body.gd .card button.danger { border: 1px solid #7a2438; color: #ff9aa8; background: #2a1120; }
+body.gd .card button.danger:hover { background: #3b1627; }
+body.gd .card details.sub { margin: 0; }
+body.gd .card details.sub > summary { cursor: pointer; color: #c7d0ff; font-weight: 700; padding: 10px 0; }
