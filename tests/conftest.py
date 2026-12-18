@@ -66,3 +66,10 @@ def make_key(c, slug="gatepasskiosk", duration="1 year", devices=1):
 def legacy_schema():
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as c:
         c.execute(MIGRATIONS[0][1])
+
+
+@pytest.fixture(autouse=True)
+def _wake_plan(tmp_path, monkeypatch):
+    # Each test gets its own plan file; the wake gate stays off unless a test turns it on.
+    monkeypatch.setenv("SCHEDULER_WAKE_PLAN", str(tmp_path / "wake.json"))
+    monkeypatch.setenv("SCHEDULER_WAKE_PLAN_OFF", "1")

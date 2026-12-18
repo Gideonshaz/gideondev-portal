@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 
-from affiliate_scheduler import mcp_client, morning_report, timing
+from affiliate_scheduler import mcp_client, morning_report, timing, wake
 from affiliate_scheduler.safety import ADVERTISER_ID, PROTECTED_IDS, clean_approved
 
 bp = Blueprint("scheduler", __name__)
@@ -478,8 +478,7 @@ def _record_missed(conn, op, campaign_id):
                   "Runner did not reach this operation inside its window; not executed late"))
 
 
-def claim_due(conn, now, run_id):
-    conn.execute("SELECT pg_advisory_xact_lock(727402)")  # one claimer at a time
+def _claim_inputs(conn):
     rows = conn.execute(f"""SELECT {SCHED_COLS} FROM sched_schedules
                             WHERE (active AND deleted_at IS NULL)
                                OR updated_at > now() - interval '3 days'""").fetchall()
@@ -487,6 +486,23 @@ def claim_due(conn, now, run_id):
     status_of = {r[0]: r[1:] for r in conn.execute(
         """SELECT operation_id, status, attempts, claimed_at FROM sched_executions
            WHERE created_at > now() - interval '4 days'""")}
+    return scheds, status_of
+
+
+def refresh_wake_plan(conn, now):
+    """Rewrite the wake plan from the database (after a claim, so it sees what was claimed).
+    Never breaks a claim: on any problem the plan is removed and claims go to the database."""
+    try:
+        scheds, status_of = _claim_inputs(conn)
+        wake.save(wake.build(scheds, status_of, now, MAX_ATTEMPTS, STALE_CLAIM))
+    except Exception as e:
+        wake.invalidate()
+        print(f"wake plan not written: {e}", flush=True)
+
+
+def claim_due(conn, now, run_id):
+    conn.execute("SELECT pg_advisory_xact_lock(727402)")  # one claimer at a time
+    scheds, status_of = _claim_inputs(conn)
     ops_all = []
     for s in scheds:
         live_sched = s["active"] and not s["deleted_at"]
@@ -552,11 +568,29 @@ def claim_due(conn, now, run_id):
 def runner_claim():
     body = request.get_json(silent=True) or {}
     run_id = str(body.get("run_id", ""))[:80]
+    now = now_utc()
+    if wake.should_skip(now):
+        # Outside every LIVE window and refresh slot: answer without waking the database.
+        return jsonify(idle=True, live_enabled=None, server_time=now.isoformat(), operations=[], approved={})
     with db() as conn:
         live = conn.execute("SELECT live_enabled FROM sched_settings WHERE id=1").fetchone()[0]
-        ops = claim_due(conn, now_utc(), run_id)
+        ops = claim_due(conn, now, run_id)
         approved = approved_map(conn)
+        if wake.enabled():
+            refresh_wake_plan(conn, now)
     return jsonify(live_enabled=live, server_time=now_utc().isoformat(), operations=ops, approved=approved)
+
+
+# A schedule change or an ON/OFF result changes when the database must be awake.
+WAKE_CHANGES = {"scheduler.api_create", "scheduler.api_update", "scheduler.api_active",
+                "scheduler.api_delete", "scheduler.runner_report"}
+
+
+@bp.after_request
+def _wake_invalidate(resp):
+    if request.endpoint in WAKE_CHANGES and resp.status_code < 400:
+        wake.invalidate()
+    return resp
 
 
 @bp.post("/api/scheduler/runner/campaigns")

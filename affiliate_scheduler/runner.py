@@ -62,6 +62,11 @@ def run(portal, armed_env, run_id, http=mcp_client._http):
     if status != 200:
         log(event="claim_failed", status=status, error=claim.get("error"), message=claim.get("message"))
         return 1
+    if claim.get("idle"):
+        # Outside LIVE windows: the portal answered without touching its database. Stop here,
+        # because every later step would wake it.
+        log(event="idle", message="No LIVE window or refresh slot now; portal database left asleep")
+        return 0
     ops = claim.get("operations", [])
     approved = clean_approved(claim.get("approved"))   # the portal's list; built-in if it sent none
     live = bool(claim.get("live_enabled")) and armed_env
