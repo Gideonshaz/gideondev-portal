@@ -147,3 +147,29 @@ def test_team_login_is_throttled(admin):
     c.environ_base["wsgi.url_scheme"] = "https"
     codes = [c.post("/login", data={"username": "ahmad", "password": "wrong"}).status_code for _ in range(12)]
     assert codes[-1] == 429
+
+
+def test_full_licensing_lets_team_member_reset_and_revoke_assigned_keys_only(team, admin):
+    make_key(admin)
+    with portal.db() as conn:
+        lid = conn.execute("SELECT id FROM licenses ORDER BY id DESC LIMIT 1").fetchone()[0]
+        uid = conn.execute("SELECT id FROM team_users").fetchone()[0]
+        kiosk = conn.execute("SELECT id FROM projects WHERE slug='gatepasskiosk'").fetchone()[0]
+    # off by default: blocked
+    r = post(team, f"/licenses/{lid}/revoke")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/")
+    # owner turns it on
+    post(admin, f"/users/{uid}/projects", project_ids=[str(kiosk)], full_licensing="1")
+    keys = team.get("/projects/gatepasskiosk?tab=keys").get_data(as_text=True)
+    assert "/revoke" in keys and "reset-devices" in keys
+    assert post(team, f"/licenses/{lid}/reset-devices").status_code == 302
+    post(team, f"/licenses/{lid}/revoke")
+    with portal.db() as conn:
+        assert conn.execute("SELECT revoked_at FROM licenses WHERE id=%s", (lid,)).fetchone()[0]
+    # still only for assigned projects
+    make_key(admin, slug="gatepasshrdashboard")
+    with portal.db() as conn:
+        other = conn.execute("SELECT id FROM licenses ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert post(team, f"/licenses/{other}/revoke").status_code == 404
+    # project settings, GitHub, users stay owner-only
+    assert post(team, "/projects/gatepasskiosk/edit", name="x").headers["Location"].endswith("/")

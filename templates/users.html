@@ -20,12 +20,13 @@
 
 {% for u in users %}
 <section class="card">
-  <h2>{{ u.username }} {% if u.active %}<span class="tag good">active</span>{% else %}<span class="tag bad">disabled</span>{% endif %}</h2>
+  <h2>{{ u.username }} {% if u.full_licensing %}<span class="tag">full licensing</span> {% endif %}{% if u.active %}<span class="tag good">active</span>{% else %}<span class="tag bad">disabled</span>{% endif %}</h2>
   <p class="muted">Last sign-in: {{ u.last_login_at.strftime("%d %b %Y, %H:%M UTC") if u.last_login_at else "never" }}</p>
   <details class="sub"><summary>Apps ({{ u.project_ids|length }})</summary>
     <form method="post" action="{{ url_for('users_projects', user_id=u.id) }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       {% for pid, pname in projects %}<label class="check"><input type="checkbox" name="project_ids" value="{{ pid }}"{% if pid in u.project_ids %} checked{% endif %}> {{ pname }}</label>{% endfor %}
+      <label class="check"><input type="checkbox" name="full_licensing" value="1"{% if u.full_licensing %} checked{% endif %}> <b>Full licensing</b>: can also reset devices and revoke keys</label>
       <button class="ghost">Save access</button>
     </form>
   </details>

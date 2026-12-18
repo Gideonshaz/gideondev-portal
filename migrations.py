@@ -375,4 +375,8 @@ MIGRATIONS = [
         ALTER TABLE sched_live_sessions ADD CONSTRAINT sched_live_sessions_campaign_fk
             FOREIGN KEY (campaign_id) REFERENCES sched_campaigns (campaign_id);
     """),
+    # Per-account option: team member may also reset devices and revoke keys.
+    ("015_team_full_licensing", """
+        ALTER TABLE team_users ADD COLUMN IF NOT EXISTS full_licensing BOOLEAN NOT NULL DEFAULT false;
+    """),
 ]

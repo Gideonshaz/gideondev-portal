@@ -133,12 +133,12 @@ def current_staff():
     if not sid:
         return None
     with db() as conn:
-        r = conn.execute("""SELECT id, username, project_ids, active, session_version
+        r = conn.execute("""SELECT id, username, project_ids, active, session_version, full_licensing
                             FROM team_users WHERE id=%s""", (sid,)).fetchone()
     if not r or not r[3] or r[4] != session.get("staff_ver"):
         session.clear()
         return None
-    return dict(id=r[0], username=r[1], project_ids=list(r[2] or []))
+    return dict(id=r[0], username=r[1], project_ids=list(r[2] or []), full_licensing=bool(r[5]))
 
 
 def staff_only(fn):
@@ -179,7 +179,8 @@ def inject():
     if view not in ("desktop", "mobile"):
         view = "auto"
     return {"csrf": session.get("csrf", ""), "view": view,
-            "is_admin": bool(session.get("admin")), "staff": g.get("staff")}
+            "is_admin": bool(session.get("admin")), "staff": g.get("staff"),
+            "can_license": bool(session.get("admin")) or bool((g.get("staff") or {}).get("full_licensing"))}
 
 
 @app.get("/view")
@@ -764,12 +765,14 @@ def team_key_name(license_id):
 def users_page():
     with db() as conn:
         projects = conn.execute("SELECT id, name FROM projects ORDER BY name").fetchall()
-        users = conn.execute("""SELECT id, username, project_ids, active, created_at, last_login_at
+        users = conn.execute("""SELECT id, username, project_ids, active, created_at, last_login_at,
+                                       full_licensing
                                 FROM team_users ORDER BY username""").fetchall()
     names = {r[0]: r[1] for r in projects}
     return render_template("users.html", nav="projects", projects=projects, names=names,
                            users=[dict(id=u[0], username=u[1], project_ids=list(u[2] or []),
-                                       active=u[3], created_at=u[4], last_login_at=u[5])
+                                       active=u[3], created_at=u[4], last_login_at=u[5],
+                                       full_licensing=u[6])
                                   for u in users])
 
 
@@ -815,7 +818,8 @@ def users_projects(user_id):
     csrf()
     with db() as conn:
         ids = _picked_projects(conn)
-        conn.execute("UPDATE team_users SET project_ids=%s WHERE id=%s", (ids, user_id))
+        conn.execute("UPDATE team_users SET project_ids=%s, full_licensing=%s WHERE id=%s",
+                     (ids, request.form.get("full_licensing") == "1", user_id))
     flash("Access updated.")
     return redirect(url_for("users_page"))
 
@@ -1307,11 +1311,28 @@ def license_name(license_id):
     return redirect(_back(row[0], "keys"))
 
 
+def license_manager(fn):
+    """Owner, or a team member with full licensing (checked per project in _license_action)."""
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if session.get("admin"):
+            g.staff = None
+            return fn(*args, **kwargs)
+        user = current_staff()
+        if not user:
+            return redirect(url_for("login"))
+        if not user["full_licensing"]:
+            return redirect(url_for("dashboard"))
+        g.staff = user
+        return fn(*args, **kwargs)
+    return wrapped
+
+
 def _license_action(license_id, sql_list):
     with db() as conn:
-        row = conn.execute("""SELECT p.slug FROM licenses l JOIN projects p ON p.id=l.project_id
+        row = conn.execute("""SELECT p.slug, p.id FROM licenses l JOIN projects p ON p.id=l.project_id
                               WHERE l.id=%s""", (license_id,)).fetchone()
-        if not row:
+        if not row or (g.get("staff") and row[1] not in g.staff["project_ids"]):
             abort(404)
         for sql in sql_list:
             conn.execute(sql, (license_id,))
@@ -1319,7 +1340,7 @@ def _license_action(license_id, sql_list):
 
 
 @app.post("/licenses/<int:license_id>/revoke")
-@admin_only
+@license_manager
 def license_revoke(license_id):
     csrf()
     return _license_action(license_id, [
@@ -1327,7 +1348,7 @@ def license_revoke(license_id):
 
 
 @app.post("/licenses/<int:license_id>/reset-devices")
-@admin_only
+@license_manager
 def license_reset(license_id):
     csrf()
     return _license_action(license_id, [
