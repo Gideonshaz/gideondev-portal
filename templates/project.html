@@ -28,7 +28,7 @@
 </section>
 
 <nav class="gd-tabs" aria-label="Project sections">
-  {% for k, label, ic in [("overview","Overview","home"),("releases","Releases","box"),("keys","License Keys","key"),("devices","Devices","monitor"),("settings","Settings","gear")] %}<a class="{{ 'on' if tab == k }}" href="{{ url_for('project_page', slug=p.slug, tab=k) }}">{{ icon(ic) }}{{ label }}</a>{% endfor %}
+  {% for k, label, ic in [("overview","Overview","home"),("releases","Releases","box"),("keys","License Keys","key"),("devices","Devices","monitor")] + ([("cover","Approver Cover","calendar")] if cover_ok else []) + [("settings","Settings","gear")] %}<a class="{{ 'on' if tab == k }}" href="{{ url_for('project_page', slug=p.slug, tab=k) }}">{{ icon(ic) }}{{ label }}</a>{% endfor %}
 </nav>
 
 {# ================= OVERVIEW ================= #}
@@ -179,6 +179,10 @@
     </tbody>
   </table></div>
 </section>
+
+{# ================= GATE PASS APPROVER COVER ================= #}
+{% elif tab == "cover" %}
+{% include "_cover.html" %}
 
 {# ================= SETTINGS ================= #}
 {% elif tab == "settings" %}

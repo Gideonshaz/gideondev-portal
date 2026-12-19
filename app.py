@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 
 import psycopg
+import gatepass_cover as gpc
 import github_sync
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import serialization
@@ -133,12 +134,14 @@ def current_staff():
     if not sid:
         return None
     with db() as conn:
-        r = conn.execute("""SELECT id, username, project_ids, active, session_version, full_licensing
+        r = conn.execute("""SELECT id, username, project_ids, active, session_version, full_licensing,
+                                   gatepass_admin, can_manage_team
                             FROM team_users WHERE id=%s""", (sid,)).fetchone()
     if not r or not r[3] or r[4] != session.get("staff_ver"):
         session.clear()
         return None
-    return dict(id=r[0], username=r[1], project_ids=list(r[2] or []), full_licensing=bool(r[5]))
+    return dict(id=r[0], username=r[1], project_ids=list(r[2] or []), full_licensing=bool(r[5]),
+                gatepass_admin=bool(r[6]), can_manage_team=bool(r[7]))
 
 
 def staff_only(fn):
@@ -180,7 +183,8 @@ def inject():
         view = "auto"
     return {"csrf": session.get("csrf", ""), "view": view,
             "is_admin": bool(session.get("admin")), "staff": g.get("staff"),
-            "can_license": bool(session.get("admin")) or bool((g.get("staff") or {}).get("full_licensing"))}
+            "can_license": bool(session.get("admin")) or bool((g.get("staff") or {}).get("full_licensing")),
+            "can_team": bool(session.get("admin")) or bool((g.get("staff") or {}).get("can_manage_team"))}
 
 
 @app.get("/view")
@@ -651,6 +655,11 @@ def project_page(slug):
     with db() as conn:
         gh_connected = bool(github_sync.env_token()) or bool(github_sync.load_app(conn, fernet))
         gh_draft = _draft_row(conn, p["id"]) if p["github_repo"] else None
+    cover_ok = can_cover(p)
+    tabs = ("overview", "releases", "keys", "devices", "settings") + (("cover",) if cover_ok else ())
+    tab = request.args.get("tab") if request.args.get("tab") in tabs else (
+        "keys" if (q or status_filter) else "overview")
+    cover = _cover_view() if tab == "cover" else None
     return render_template("project.html", p=p, releases=releases, licenses=licenses,
                            durations=DURATIONS, stats=stats, latest=latest, q=q,
                            status_filter=status_filter, gh=gh, gh_latest=gh_latest,
@@ -661,9 +670,7 @@ def project_page(slug):
                            initials=_initials(p["name"]),
                            open_dialog=request.args.get("open") if request.args.get("open") in
                            (("key",) if g.staff else ("key", "release", "github", "details", "portal")) else "",
-                           tab=request.args.get("tab") if request.args.get("tab") in
-                           ("overview", "releases", "keys", "devices", "settings")
-                           else ("keys" if (q or status_filter) else "overview"),
+                           tab=tab, cover_ok=cover_ok, cover=cover,
                            draft_ready=bool(gh_draft and gh_draft["checks"]
                                             and all(c[1] for c in gh_draft["checks"])))
 
@@ -686,6 +693,149 @@ def project_edit(slug):
         conn.execute("UPDATE licenses SET product=%s WHERE project_id=%s", (name, p["id"]))
     flash("Project saved.")
     return redirect(_back(slug, "settings", "details"))
+
+
+# ---------------------------------------------------------------- Gate Pass temporary approver cover
+GATEPASS_SLUG = os.environ.get("GATEPASS_PROJECT_SLUG", "gatepasskiosk")
+
+
+def can_cover(p):
+    """Owner, or a team member with Gate Pass cover access to this project. Only on the Gate Pass project."""
+    if p["slug"] != GATEPASS_SLUG:
+        return False
+    if session.get("admin"):
+        return True
+    st = g.get("staff")
+    return bool(st and st["gatepass_admin"] and p["id"] in st["project_ids"])
+
+
+def _actor():
+    return "owner" if session.get("admin") else g.staff["username"]
+
+
+def _cover_view():
+    view = dict(configured=gpc.configured(), write=gpc.write_enabled(), error="", covers=[],
+                approvers=[], today=gpc.today_myt(), audit=[])
+    with db() as conn:
+        view["audit"] = [(r[0].astimezone(gpc.MYT), r[1], r[2], r[3]) for r in conn.execute(
+            "SELECT at, actor, action, summary FROM gatepass_audit ORDER BY id DESC LIMIT 30")]
+    if not view["configured"]:
+        view["error"] = "The Gate Pass SharePoint connection is not set up on this portal yet."
+        return view
+    try:
+        appr = gpc.approvers()
+        view["approvers"] = sorted(appr.values(), key=lambda a: a["name"])
+        view["covers"] = gpc.covers(view["today"])
+    except gpc.CoverError as e:
+        view["error"] = str(e)
+    return view
+
+
+def _audit(action, item_id, summary):
+    with db() as conn:
+        conn.execute("INSERT INTO gatepass_audit (actor, action, item_id, summary) VALUES (%s,%s,%s,%s)",
+                     (_actor(), action, str(item_id or ""), summary[:500]))
+
+
+def cover_user(fn):
+    @wraps(fn)
+    @portal_user
+    def wrapped(slug, *args, **kwargs):
+        csrf()
+        with db() as conn:
+            p = get_project(conn, slug)
+        if not can_cover(p):
+            abort(404)
+        if not gpc.configured():
+            flash("The Gate Pass SharePoint connection is not set up on this portal yet.")
+            return redirect(_back(slug, "cover"))
+        try:
+            return fn(slug, *args, **kwargs)
+        except gpc.CoverError as e:
+            flash(f"Not saved: {e}")
+            return redirect(_back(slug, "cover"))
+    return wrapped
+
+
+def _clean_note(v):
+    return clean_label(v, 200)
+
+
+@app.post("/projects/<slug>/cover")
+@cover_user
+def cover_create(slug):
+    today = gpc.today_myt()
+    f, t = gpc.parse_form_date(request.form.get("from")), gpc.parse_form_date(request.form.get("to"))
+    approver, standin = gpc.check(request.form.get("approver", ""), request.form.get("standin", ""), f, t,
+                                  gpc.approvers(), gpc.covers(today), today)
+    text = gpc.describe(approver, standin, f, t)
+    note = gpc.own_requests_note(standin, approver)
+    if not gpc.write_enabled():
+        _audit("preview create", "", text)
+        flash(f"Test mode: nothing was saved to SharePoint. It would add: {text}. {note}".strip())
+        return redirect(_back(slug, "cover"))
+    item = gpc.store().create(gpc.COVER_LIST, {
+        "Title": f"{approver} cover {f.isoformat()}", "Approver": approver, "StandIn": standin,
+        "FromDate": gpc.sp_date(f), "ToDate": gpc.sp_date(t),
+        "Note": _clean_note(request.form.get("note")) or f"Added in portal by {_actor()}"})
+    _audit("create", item, text)
+    flash(f"Saved: {text}. The kiosk applies it within 10 minutes. {note}".strip())
+    return redirect(_back(slug, "cover"))
+
+
+def _find_cover(item_id, today):
+    allc = gpc.covers(today)
+    c = next((c for c in allc if c["id"] == str(item_id)), None)
+    if not c:
+        abort(404)
+    return c, allc
+
+
+@app.post("/projects/<slug>/cover/<item_id>")
+@cover_user
+def cover_edit(slug, item_id):
+    today = gpc.today_myt()
+    c, allc = _find_cover(item_id, today)
+    if c["status"] not in ("active", "upcoming"):
+        raise gpc.CoverError("Only active or upcoming covers can be changed. Add a new cover instead.")
+    f, t = gpc.parse_form_date(request.form.get("from")), gpc.parse_form_date(request.form.get("to"))
+    approver, standin = gpc.check(c["approver"], request.form.get("standin", ""), f, t,
+                                  gpc.approvers(), allc, today, editing_id=c["id"])
+    text = (f"changed {gpc.describe(c['approver'], c['standin'], c['from'], c['to'])} "
+            f"to {gpc.describe(approver, standin, f, t)}")
+    note = gpc.own_requests_note(standin, approver)
+    if not gpc.write_enabled():
+        _audit("preview edit", c["id"], text)
+        flash(f"Test mode: nothing was saved to SharePoint. It would have {text}. {note}".strip())
+        return redirect(_back(slug, "cover"))
+    fields = {"StandIn": standin, "FromDate": gpc.sp_date(f), "ToDate": gpc.sp_date(t)}
+    if request.form.get("note") is not None:
+        fields["Note"] = _clean_note(request.form.get("note"))
+    gpc.store().update(gpc.COVER_LIST, c["id"], fields)
+    _audit("edit", c["id"], text)
+    flash(f"Saved: {gpc.describe(approver, standin, f, t)}. The kiosk applies it within 10 minutes. {note}".strip())
+    return redirect(_back(slug, "cover"))
+
+
+@app.post("/projects/<slug>/cover/<item_id>/end")
+@cover_user
+def cover_end(slug, item_id):
+    today = gpc.today_myt()
+    c, _ = _find_cover(item_id, today)
+    if c["status"] not in ("active", "upcoming"):
+        raise gpc.CoverError("This cover is already over.")
+    yesterday = today - timedelta(days=1)
+    new_to = yesterday if yesterday >= c["from"] else c["from"] - timedelta(days=1)
+    verb = "ended" if c["status"] == "active" else "cancelled"
+    text = f"{verb} {gpc.describe(c['approver'], c['standin'], c['from'], c['to'])}"
+    if not gpc.write_enabled():
+        _audit("preview end", c["id"], text)
+        flash(f"Test mode: nothing was saved to SharePoint. It would have {text}.")
+        return redirect(_back(slug, "cover"))
+    gpc.store().update(gpc.COVER_LIST, c["id"], {"ToDate": gpc.sp_date(new_to)})
+    _audit("end", c["id"], text)
+    flash(f"Done: {text}. {c['approver']} gets approvals again within 10 minutes.")
+    return redirect(_back(slug, "cover"))
 
 
 # ---------------------------------------------------------------- team members (limited access)
@@ -766,13 +916,14 @@ def users_page():
     with db() as conn:
         projects = conn.execute("SELECT id, name FROM projects ORDER BY name").fetchall()
         users = conn.execute("""SELECT id, username, project_ids, active, created_at, last_login_at,
-                                       full_licensing
+                                       full_licensing, gatepass_admin, can_manage_team, created_by
                                 FROM team_users ORDER BY username""").fetchall()
     names = {r[0]: r[1] for r in projects}
-    return render_template("users.html", nav="projects", projects=projects, names=names,
+    return render_template("users.html", nav="projects", projects=projects, names=names, manager=False,
                            users=[dict(id=u[0], username=u[1], project_ids=list(u[2] or []),
                                        active=u[3], created_at=u[4], last_login_at=u[5],
-                                       full_licensing=u[6])
+                                       full_licensing=u[6], gatepass_admin=u[7], can_manage_team=u[8],
+                                       created_by=u[9])
                                   for u in users])
 
 
@@ -818,8 +969,10 @@ def users_projects(user_id):
     csrf()
     with db() as conn:
         ids = _picked_projects(conn)
-        conn.execute("UPDATE team_users SET project_ids=%s, full_licensing=%s WHERE id=%s",
-                     (ids, request.form.get("full_licensing") == "1", user_id))
+        conn.execute("""UPDATE team_users SET project_ids=%s, full_licensing=%s, gatepass_admin=%s,
+                                              can_manage_team=%s WHERE id=%s""",
+                     (ids, request.form.get("full_licensing") == "1", request.form.get("gatepass_admin") == "1",
+                      request.form.get("can_manage_team") == "1", user_id))
     flash("Access updated.")
     return redirect(url_for("users_page"))
 
@@ -849,6 +1002,120 @@ def users_password(user_id):
                         WHERE id=%s""", (generate_password_hash(password), user_id))
     flash("Password changed. They are signed out and must use the new password.")
     return redirect(url_for("users_page"))
+
+
+# ---------------------------------------------------------------- team managers (e.g. Brandon)
+# A team member with "can add team members" manages ONLY the accounts they created, can only give
+# access to their own projects, and can only pass on Gate Pass cover access if they have it themselves.
+# They can never make another manager, give full licensing, or touch the owner's or other accounts.
+def team_manager(fn):
+    @wraps(fn)
+    @staff_only
+    def wrapped(*args, **kwargs):
+        if not g.staff["can_manage_team"]:
+            abort(404)
+        return fn(*args, **kwargs)
+    return wrapped
+
+
+def _managed_user(conn, user_id):
+    row = conn.execute("SELECT id FROM team_users WHERE id=%s AND created_by=%s AND id<>%s",
+                       (user_id, g.staff["username"], g.staff["id"])).fetchone()
+    if not row:
+        abort(404)
+
+
+def _manager_picks():
+    mine = set(g.staff["project_ids"])
+    return sorted({int(v) for v in request.form.getlist("project_ids") if v.isdigit() and int(v) in mine})
+
+
+@app.get("/team/members")
+@team_manager
+def team_members():
+    with db() as conn:
+        projects = conn.execute("SELECT id, name FROM projects WHERE id = ANY(%s) ORDER BY name",
+                                (g.staff["project_ids"],)).fetchall()
+        users = conn.execute("""SELECT id, username, project_ids, active, created_at, last_login_at,
+                                       gatepass_admin FROM team_users WHERE created_by=%s AND id<>%s
+                                ORDER BY username""", (g.staff["username"], g.staff["id"])).fetchall()
+    return render_template("users.html", nav="projects", projects=projects, manager=True,
+                           names={r[0]: r[1] for r in projects},
+                           users=[dict(id=u[0], username=u[1], project_ids=list(u[2] or []), active=u[3],
+                                       created_at=u[4], last_login_at=u[5], gatepass_admin=u[6],
+                                       full_licensing=False, can_manage_team=False, created_by=g.staff["username"])
+                                  for u in users])
+
+
+@app.post("/team/members")
+@team_manager
+def team_members_create():
+    csrf()
+    username = request.form.get("username", "").strip().lower()
+    password = request.form.get("password", "")
+    if not USERNAME_RE.match(username):
+        flash("Username: 3-40 characters, lowercase letters, numbers, dot, dash or underscore.")
+        return redirect(url_for("team_members"))
+    if len(password) < 10:
+        flash("Password must be at least 10 characters.")
+        return redirect(url_for("team_members"))
+    ids = _manager_picks()
+    if not ids:
+        flash("Pick at least one project.")
+        return redirect(url_for("team_members"))
+    gp = g.staff["gatepass_admin"] and request.form.get("gatepass_admin") == "1"
+    with db() as conn:
+        try:
+            conn.execute("""INSERT INTO team_users (username, password_hash, project_ids, gatepass_admin, created_by)
+                            VALUES (%s,%s,%s,%s,%s)""",
+                         (username, generate_password_hash(password), ids, gp, g.staff["username"]))
+        except psycopg.errors.UniqueViolation:
+            flash("That username already exists.")
+            return redirect(url_for("team_members"))
+    flash(f"Account {username} created. Share the username and password with them privately.")
+    return redirect(url_for("team_members"))
+
+
+@app.post("/team/members/<int:user_id>/projects")
+@team_manager
+def team_members_projects(user_id):
+    csrf()
+    with db() as conn:
+        _managed_user(conn, user_id)
+        conn.execute("UPDATE team_users SET project_ids=%s, gatepass_admin=%s WHERE id=%s",
+                     (_manager_picks(), g.staff["gatepass_admin"] and request.form.get("gatepass_admin") == "1",
+                      user_id))
+    flash("Access updated.")
+    return redirect(url_for("team_members"))
+
+
+@app.post("/team/members/<int:user_id>/active")
+@team_manager
+def team_members_active(user_id):
+    csrf()
+    active = request.form.get("active") == "1"
+    with db() as conn:
+        _managed_user(conn, user_id)
+        conn.execute("UPDATE team_users SET active=%s, session_version=session_version+1 WHERE id=%s",
+                     (active, user_id))
+    flash("Account enabled." if active else "Account disabled. They are signed out now.")
+    return redirect(url_for("team_members"))
+
+
+@app.post("/team/members/<int:user_id>/password")
+@team_manager
+def team_members_password(user_id):
+    csrf()
+    password = request.form.get("password", "")
+    if len(password) < 10:
+        flash("Password must be at least 10 characters.")
+        return redirect(url_for("team_members"))
+    with db() as conn:
+        _managed_user(conn, user_id)
+        conn.execute("""UPDATE team_users SET password_hash=%s, session_version=session_version+1
+                        WHERE id=%s""", (generate_password_hash(password), user_id))
+    flash("Password changed. They are signed out and must use the new password.")
+    return redirect(url_for("team_members"))
 
 
 @app.post("/projects/<slug>/github")

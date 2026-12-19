@@ -33,3 +33,11 @@
   var auto = document.querySelector("dialog[data-autoopen]");
   if (auto && auto.showModal) auto.showModal();
 })();
+
+// Ask before a form marked data-confirm is sent (e.g. ending a Gate Pass cover).
+document.addEventListener("submit", function (e) {
+  var f = e.target;
+  if (f && f.getAttribute && f.getAttribute("data-confirm") && !window.confirm(f.getAttribute("data-confirm"))) {
+    e.preventDefault();
+  }
+}, true);

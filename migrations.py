@@ -379,4 +379,18 @@ MIGRATIONS = [
     ("015_team_full_licensing", """
         ALTER TABLE team_users ADD COLUMN IF NOT EXISTS full_licensing BOOLEAN NOT NULL DEFAULT false;
     """),
+    # Gate Pass cover screen + team managers. New columns default to "no access".
+    ("016_gatepass_cover", """
+        ALTER TABLE team_users ADD COLUMN IF NOT EXISTS gatepass_admin BOOLEAN NOT NULL DEFAULT false;
+        ALTER TABLE team_users ADD COLUMN IF NOT EXISTS can_manage_team BOOLEAN NOT NULL DEFAULT false;
+        ALTER TABLE team_users ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT 'owner';
+        CREATE TABLE IF NOT EXISTS gatepass_audit (
+            id BIGSERIAL PRIMARY KEY,
+            at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            item_id TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT ''
+        );
+    """),
 ]

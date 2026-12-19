@@ -22,6 +22,7 @@
         <a class="{{ 'on' if active == 'projects' }}" href="{{ url_for('projects_list') }}">{{ icon('projects') }}Projects</a>
         <a class="{{ 'on' if active == 'activity' }}" href="{{ url_for('activity') }}">{{ icon('activity') }}Activity</a>
         {% if is_admin %}<button type="button" class="gd-navbtn" data-open="dlg-global">{{ icon('gear') }}Settings</button>
+        {% elif can_team %}<a class="{{ 'on' if request.endpoint == 'team_members' }}" href="{{ url_for('team_members') }}">{{ icon('users') }}Team</a>
         {% else %}<button type="button" class="gd-navbtn" disabled title="Owner only">{{ icon('gear') }}Settings</button>{% endif %}
       </nav>
       <div class="gd-user">
@@ -68,6 +69,7 @@
     <a class="{{ 'on' if active == 'projects' }}" href="{{ url_for('projects_list') }}">{{ icon('projects') }}<span>Projects</span></a>
     <a class="{{ 'on' if active == 'activity' }}" href="{{ url_for('activity') }}">{{ icon('activity') }}<span>Activity</span></a>
     {% if is_admin %}<button type="button" data-open="dlg-global">{{ icon('gear') }}<span>Settings</span></button>
+    {% elif can_team %}<a class="{{ 'on' if request.endpoint == 'team_members' }}" href="{{ url_for('team_members') }}">{{ icon('users') }}<span>Team</span></a>
     {% else %}<button type="button" disabled title="Owner only">{{ icon('gear') }}<span>Settings</span></button>{% endif %}
   </nav>
   {% if is_admin %}<dialog class="gd-dialog" id="dlg-global">

@@ -1,0 +1,80 @@
+{% set fmt = "%-d %b %Y" %}
+<section class="gd-panel">
+  <div class="gd-phd"><h3>{{ icon('calendar') }}Temporary approver cover
+    {% if cover.configured %}<span class="gd-badge{{ '' if cover.write else ' warn' }}">{{ "Live: saves to SharePoint" if cover.write else "Test mode: nothing is saved" }}</span>{% endif %}</h3>
+    {% if cover.configured and not cover.error %}<button type="button" class="gd-btn small" data-open="dlg-cover-new">{{ icon('plus') }}Add cover</button>{% endif %}</div>
+  <p class="gd-muted">When an approver is away (for example over Chinese New Year), their gate pass approvals go to the stand-in between the two dates. HR still approves after the stand-in. The kiosk picks up every change within 10 minutes. Today is {{ cover.today.strftime(fmt) }}.</p>
+  {% if cover.error %}<p class="flash">{{ cover.error }}</p>
+  {% else %}
+  <div class="gd-scroll"><table class="gd-table">
+    <thead><tr><th>Approver away</th><th>Stand-in</th><th>From</th><th>To</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for c in cover.covers %}
+      <tr>
+        <td><b>{{ c.approver }}</b>{% if c.note %}<br><small class="gd-muted">{{ c.note }}</small>{% endif %}</td>
+        <td>{{ c.standin }}</td>
+        <td>{{ c["from"].strftime(fmt) if c["from"] else "—" }}</td>
+        <td>{{ c.to.strftime(fmt) if c.to and c.status != "cancelled" else "—" }}</td>
+        <td>{% if c.status == "active" %}<span class="gd-badge">in effect now</span>
+          {% elif c.status == "upcoming" %}<span class="gd-badge info">upcoming</span>
+          {% elif c.status == "ended" %}<span class="gd-badge mute">ended</span>
+          {% elif c.status == "cancelled" %}<span class="gd-badge mute">cancelled</span>
+          {% else %}<span class="gd-badge bad">invalid dates</span>{% endif %}</td>
+        <td>{% if c.status in ("active", "upcoming") %}
+          <details class="gd-menu"><summary aria-label="Change this cover">{{ icon('dots') }}</summary>
+            <div class="gd-menupop">
+              <form method="post" action="{{ url_for('cover_edit', slug=p.slug, item_id=c.id) }}">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <span class="gd-mlabel">Stand-in for {{ c.approver }}</span>
+                <select name="standin" aria-label="Stand-in">{% for a in cover.approvers if a.name|upper != c.approver|upper %}<option{% if a.name|upper == c.standin|upper %} selected{% endif %}>{{ a.name }}</option>{% endfor %}</select>
+                <span class="gd-mlabel">From</span><input type="date" name="from" value="{{ c['from'].isoformat() }}" required aria-label="From">
+                <span class="gd-mlabel">To</span><input type="date" name="to" value="{{ c.to.isoformat() }}" required aria-label="To">
+                <span class="gd-mlabel">Note</span><input name="note" value="{{ c.note }}" maxlength="200" aria-label="Note">
+                <button class="gd-btn small">Save changes</button>
+              </form>
+              <form method="post" action="{{ url_for('cover_end', slug=p.slug, item_id=c.id) }}" data-confirm="{{ 'End' if c.status == 'active' else 'Cancel' }} this cover? {{ c.approver }} gets the approvals again.">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <button class="gd-danger small">{{ "End cover now" if c.status == "active" else "Cancel cover" }}</button>
+              </form>
+            </div>
+          </details>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="gd-muted">No covers yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+
+<section class="gd-panel">
+  <div class="gd-phd"><h3>{{ icon('clock') }}History</h3></div>
+  <div class="gd-scroll"><table class="gd-table">
+    <thead><tr><th>When (MYT)</th><th>Who</th><th>What</th></tr></thead>
+    <tbody>
+    {% for at, actor, action, summary in cover.audit %}
+      <tr><td>{{ at.strftime("%-d %b %Y, %H:%M") }}</td><td>{{ actor }}</td><td>{% if action.startswith("preview") %}<span class="gd-badge warn">test only</span> {% endif %}{{ summary }}</td></tr>
+    {% else %}
+      <tr><td colspan="3" class="gd-muted">No changes made through the portal yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+{% if cover.configured and not cover.error %}
+<dialog class="gd-dialog" id="dlg-cover-new">
+  <div class="gd-dhead"><h3>{{ icon('calendar') }}Add a cover</h3><button type="button" class="gd-iconbtn" data-close aria-label="Close">{{ icon('x') }}</button></div>
+  <p class="gd-dsub">Both people must already be in the approver list. Only one cover per approver at a time.</p>
+  <form method="post" action="{{ url_for('cover_create', slug=p.slug) }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Approver who is away <select name="approver" required><option value="">Choose…</option>{% for a in cover.approvers %}<option>{{ a.name }}</option>{% endfor %}</select></label>
+    <label>Stand-in (gets the approvals) <select name="standin" required><option value="">Choose…</option>{% for a in cover.approvers %}<option{% if not a.email %} disabled{% endif %}>{{ a.name }}{% if not a.email %} (no email){% endif %}</option>{% endfor %}</select></label>
+    <div class="row">
+      <label>From <input type="date" name="from" required min="{{ cover.today.isoformat() }}" value="{{ cover.today.isoformat() }}"></label>
+      <label>To (last day) <input type="date" name="to" required min="{{ cover.today.isoformat() }}"></label>
+    </div>
+    <label>Note (optional) <input name="note" maxlength="200" placeholder="e.g. CNY leave"></label>
+    <div class="gd-actions"><button class="gd-btn">{{ "Save cover" if cover.write else "Check (test mode)" }}</button><button type="button" class="gd-ghost" data-close>Cancel</button></div>
+  </form>
+</dialog>
+{% endif %}

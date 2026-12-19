@@ -1,12 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Team accounts · GideonDev Portal{% endblock %}
 {% block body %}
+{% set p_create = url_for('team_members_create') if manager else url_for('users_create') %}
+{% set gp_allowed = (not manager) or staff.gatepass_admin %}
 <h1>Team accounts</h1>
-<p class="sub">Team members can only generate keys, see the key list and edit key names for the apps you tick.</p>
+<p class="sub">{% if manager %}Accounts you create can only use the projects you tick below, and you only see the accounts you created.{% else %}Team members can only generate keys, see the key list and edit key names for the apps you tick.{% endif %}</p>
 
 <section class="card">
   <h2>Add a team member</h2>
-  <form method="post" action="{{ url_for('users_create') }}">
+  <form method="post" action="{{ p_create }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="row">
       <label>Username <input name="username" required maxlength="40" autocapitalize="none" spellcheck="false" placeholder="e.g. ahmad"></label>
@@ -14,34 +16,41 @@
     </div>
     <p class="muted">Apps they can manage keys for:</p>
     {% for pid, pname in projects %}<label class="check"><input type="checkbox" name="project_ids" value="{{ pid }}"> {{ pname }}</label>{% endfor %}
+    {% if gp_allowed %}<label class="check"><input type="checkbox" name="gatepass_admin" value="1"> <b>Gate Pass cover</b>: can add, change and end temporary approver covers</label>{% endif %}
     <button>Create account</button>
   </form>
 </section>
 
 {% for u in users %}
 <section class="card">
-  <h2>{{ u.username }} {% if u.full_licensing %}<span class="tag">full licensing</span> {% endif %}{% if u.active %}<span class="tag good">active</span>{% else %}<span class="tag bad">disabled</span>{% endif %}</h2>
-  <p class="muted">Last sign-in: {{ u.last_login_at.strftime("%d %b %Y, %H:%M UTC") if u.last_login_at else "never" }}</p>
+  <h2>{{ u.username }} {% if u.can_manage_team %}<span class="tag">adds team members</span> {% endif %}{% if u.gatepass_admin %}<span class="tag">Gate Pass cover</span> {% endif %}{% if u.full_licensing %}<span class="tag">full licensing</span> {% endif %}{% if u.active %}<span class="tag good">active</span>{% else %}<span class="tag bad">disabled</span>{% endif %}</h2>
+  <p class="muted">Last sign-in: {{ u.last_login_at.strftime("%d %b %Y, %H:%M UTC") if u.last_login_at else "never" }}{% if not manager and u.created_by and u.created_by != "owner" %} · created by {{ u.created_by }}{% endif %}</p>
   <details class="sub"><summary>Apps ({{ u.project_ids|length }})</summary>
-    <form method="post" action="{{ url_for('users_projects', user_id=u.id) }}">
+    <form method="post" action="{{ url_for('team_members_projects', user_id=u.id) if manager else url_for('users_projects', user_id=u.id) }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       {% for pid, pname in projects %}<label class="check"><input type="checkbox" name="project_ids" value="{{ pid }}"{% if pid in u.project_ids %} checked{% endif %}> {{ pname }}</label>{% endfor %}
+      {% if gp_allowed %}<label class="check"><input type="checkbox" name="gatepass_admin" value="1"{% if u.gatepass_admin %} checked{% endif %}> <b>Gate Pass cover</b>: can add, change and end temporary approver covers</label>{% endif %}
+      {% if not manager %}
       <label class="check"><input type="checkbox" name="full_licensing" value="1"{% if u.full_licensing %} checked{% endif %}> <b>Full licensing</b>: can also reset devices and revoke keys</label>
+      <label class="check"><input type="checkbox" name="can_manage_team" value="1"{% if u.can_manage_team %} checked{% endif %}> <b>Can add team members</b>: for their own projects only</label>
+      {% endif %}
       <button class="ghost">Save access</button>
     </form>
   </details>
   <details class="sub"><summary>Change password</summary>
-    <form method="post" action="{{ url_for('users_password', user_id=u.id) }}">
+    <form method="post" action="{{ url_for('team_members_password', user_id=u.id) if manager else url_for('users_password', user_id=u.id) }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label>New password <input name="password" type="password" required minlength="10" autocomplete="new-password"></label>
       <button class="ghost">Set password</button>
     </form>
   </details>
-  <form method="post" action="{{ url_for('users_active', user_id=u.id) }}">
+  <form method="post" action="{{ url_for('team_members_active', user_id=u.id) if manager else url_for('users_active', user_id=u.id) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="active" value="{{ '0' if u.active else '1' }}">
     <button class="{{ 'danger' if u.active else 'ghost' }}">{{ "Disable account" if u.active else "Enable account" }}</button>
   </form>
 </section>
+{% else %}
+{% if manager %}<p class="muted">You haven't created any accounts yet.</p>{% endif %}
 {% endfor %}
 {% endblock %}
