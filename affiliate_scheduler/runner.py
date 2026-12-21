@@ -67,6 +67,9 @@ def run(portal, armed_env, run_id, http=mcp_client._http):
         # because every later step would wake it.
         log(event="idle", message="No LIVE window or refresh slot now; portal database left asleep")
         return 0
+    light = bool(claim.get("light"))
+    if light:
+        log(event="light", message="LIVE on: stats only, kept on the portal without its database")
     ops = claim.get("operations", [])
     approved = clean_approved(claim.get("approved"))   # the portal's list; built-in if it sent none
     live = bool(claim.get("live_enabled")) and armed_env
@@ -118,8 +121,9 @@ def run(portal, armed_env, run_id, http=mcp_client._http):
             result=result, message=message, attempt=op.get("attempt"), report_status=rs)
         if rs != 200:
             broken = 1
-    report_campaigns(portal, session, tools, auth_problem)
-    report_history(portal, session, tools, auth_problem, approved=approved)
+    if not light:      # discovery and history need the database: left to db runs
+        report_campaigns(portal, session, tools, auth_problem)
+        report_history(portal, session, tools, auth_problem, approved=approved)
     report_stats(portal, session, tools, auth_problem, approved=approved)
     return broken
 

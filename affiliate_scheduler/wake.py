@@ -21,6 +21,16 @@ example the 00:30 OFF of a 22:30-00:30 LIVE, and the database sleeps once that i
 Fail-open: if the plan file is missing, unreadable or older than its life, the claim goes
 to the database exactly as it did before this module existed, and a new plan is written.
 Set SCHEDULER_WAKE_PLAN_OFF=1 on the portal to switch the whole thing off.
+
+LIVE light mode (21 Dec 2026, Gideon): a LIVE no longer keeps the database awake for its
+whole length. Three modes per claim:
+  * "db"    - ON/OFF due or unfinished, the 10 minutes after a LIVE ends (final stats are
+              saved to the database), refresh slots: everything works as before;
+  * "light" - during a LIVE with its ON already done: the portal answers from this plan
+              file and keeps the 5-minute LIVE stats in a small file, no database;
+  * "idle"  - nothing needed: no database, no TikTok work.
+The TikTok access token is cached (encrypted) so light runs do not wake the database
+either, except roughly once an hour to refresh it.
 """
 import json
 import os
@@ -92,12 +102,12 @@ def _finished(state, now, max_attempts, stale):
     return False
 
 
-def build(scheds, status_of, now, max_attempts=3, stale=timedelta(minutes=10)):
+def build(scheds, status_of, now, max_attempts=3, stale=timedelta(minutes=10), approved=None):
     """scheds: rows as claim_due reads them; status_of: operation_id -> (status, attempts,
     claimed_at). Pure, so it is easy to test."""
     horizon = now + PLAN_LIFE
     sleeps = sleep_spans(now, horizon + timedelta(days=1))
-    spans = []
+    spans, light = [], []
     for s in scheds:
         live_sched = s["active"] and not s["deleted_at"]
         ops = {}
@@ -112,19 +122,25 @@ def build(scheds, status_of, now, max_attempts=3, stale=timedelta(minutes=10)):
             if not _finished(status_of.get(op.operation_id), now, max_attempts, stale):
                 spans.append((op.due_at - SLACK, op.valid_until))         # never clipped
             if live_sched and op.operation == "ENABLE":
-                spans += _clip((op.window_start - LEAD, op.window_end + TAIL), sleeps)
+                light += _clip((op.window_start - LEAD, op.window_end), sleeps)
+                spans += _clip((op.window_end, op.window_end + TAIL), sleeps)   # final stats
     for d in _days(now, horizon):
         for slot in REFRESH_SLOTS:
             start = datetime.combine(d, slot, MYT)
             spans += _clip((start, start + REFRESH_LEN), sleeps)
-    merged = []
-    for a, b in sorted(x for x in spans if x[1] > now and x[0] < horizon):
-        if merged and a <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
-        else:
-            merged.append((a, b))
-    return {"built_at": now.isoformat(), "valid_until": horizon.isoformat(),
-            "awake": [[a.isoformat(), b.isoformat()] for a, b in merged]}
+    def merge(xs):
+        out = []
+        for a, b in sorted(x for x in xs if x[1] > now and x[0] < horizon):
+            if out and a <= out[-1][1]:
+                out[-1] = (out[-1][0], max(out[-1][1], b))
+            else:
+                out.append((a, b))
+        return [[a.isoformat(), b.isoformat()] for a, b in out]
+    plan = {"built_at": now.isoformat(), "valid_until": horizon.isoformat(),
+            "awake": merge(spans), "light": merge(light)}
+    if approved is not None:
+        plan["approved"] = dict(approved)
+    return plan
 
 
 def save(plan):
@@ -149,17 +165,88 @@ def invalidate():
         pass
 
 
-def should_skip(now):
-    """True only when a fresh plan says nothing needs the database right now."""
-    if not enabled():
-        return False
+def _load_plan(now):
+    """The plan if it is fresh, else None."""
     try:
         with open(plan_path()) as f:
             plan = json.load(f)
-        if not (datetime.fromisoformat(plan["built_at"]) - SLACK <= now
-                < datetime.fromisoformat(plan["valid_until"])):
-            return False
-        return not any(datetime.fromisoformat(a) <= now < datetime.fromisoformat(b)
-                       for a, b in plan["awake"])
+        if datetime.fromisoformat(plan["built_at"]) - SLACK <= now < datetime.fromisoformat(plan["valid_until"]):
+            return plan
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        pass
+    return None
+
+
+def _inside(spans, now):
+    return any(datetime.fromisoformat(a) <= now < datetime.fromisoformat(b) for a, b in spans or [])
+
+
+def mode(now):
+    """"db", "light" or "idle". Anything unclear is "db" (fail-open)."""
+    if not enabled():
+        return "db"
+    plan = _load_plan(now)
+    if plan is None or _inside(plan.get("awake"), now):
+        return "db"
+    if _inside(plan.get("light"), now):
+        return "light" if isinstance(plan.get("approved"), dict) else "db"
+    return "idle"
+
+
+def plan_approved(now):
+    plan = _load_plan(now)
+    return dict(plan["approved"]) if plan and isinstance(plan.get("approved"), dict) else None
+
+
+# --------------------------------------------------------------- small file caches
+def _cache_path(name):
+    return os.path.join(os.path.dirname(plan_path()) or ".", name)
+
+
+def _write_json(path, data):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".wake-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def stats_cache_put(campaign_id, stats, error, now):
+    path = _cache_path("gd_scheduler_live_stats.json")
+    data = _read_json(path) or {}
+    old = data.get(campaign_id) or {}
+    entry = {"stats": stats if stats is not None else old.get("stats"), "error": "" if stats is not None else error,
+             "fetched_at": now.isoformat(), "ok_at": now.isoformat() if stats is not None else old.get("ok_at")}
+    data[campaign_id] = entry
+    _write_json(path, data)
+
+
+def stats_cache_all():
+    return _read_json(_cache_path("gd_scheduler_live_stats.json")) or {}
+
+
+def token_cache_put(blob):
+    _write_json(_cache_path("gd_scheduler_token.json"), blob)
+
+
+def token_cache_get():
+    return _read_json(_cache_path("gd_scheduler_token.json"))
+
+
+def should_skip(now):
+    """True only when a fresh plan says nothing needs the database right now."""
+    return mode(now) == "idle"

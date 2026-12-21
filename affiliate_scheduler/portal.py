@@ -494,7 +494,7 @@ def refresh_wake_plan(conn, now):
     Never breaks a claim: on any problem the plan is removed and claims go to the database."""
     try:
         scheds, status_of = _claim_inputs(conn)
-        wake.save(wake.build(scheds, status_of, now, MAX_ATTEMPTS, STALE_CLAIM))
+        wake.save(wake.build(scheds, status_of, now, MAX_ATTEMPTS, STALE_CLAIM, approved=approved_map(conn)))
     except Exception as e:
         wake.invalidate()
         print(f"wake plan not written: {e}", flush=True)
@@ -569,9 +569,14 @@ def runner_claim():
     body = request.get_json(silent=True) or {}
     run_id = str(body.get("run_id", ""))[:80]
     now = now_utc()
-    if wake.should_skip(now):
+    m = wake.mode(now)
+    if m == "idle":
         # Outside every LIVE window and refresh slot: answer without waking the database.
         return jsonify(idle=True, live_enabled=None, server_time=now.isoformat(), operations=[], approved={})
+    if m == "light":
+        # During a LIVE whose ON is done: LIVE stats only, from the plan file, no database.
+        return jsonify(light=True, live_enabled=None, server_time=now.isoformat(), operations=[],
+                       approved=wake.plan_approved(now) or {})
     with db() as conn:
         live = conn.execute("SELECT live_enabled FROM sched_settings WHERE id=1").fetchone()[0]
         ops = claim_due(conn, now, run_id)
@@ -665,10 +670,16 @@ def runner_stats():
     """Latest read-only LIVE stats from the scheduler run (GitHub). Never changes a schedule."""
     b = request.get_json(silent=True) or {}
     cid = str(b.get("campaign_id", ""))
-    if cid not in approved_map():
+    now = now_utc()
+    light = wake.mode(now) == "light"
+    if cid not in ((wake.plan_approved(now) or {}) if light else approved_map()):
         return err("INVALID", "Not an approved campaign", 400)
     stats = _clean_stats(b.get("stats"))
     error = str(b.get("error") or "")[:300]
+    if light:
+        # Kept in a file during the LIVE; the run after the LIVE ends saves it to the database.
+        wake.stats_cache_put(cid, stats, error or "No stats", now)
+        return jsonify(ok=True, light=True)
     with db() as conn:
         if stats is not None:
             conn.execute("""INSERT INTO sched_live_stats (campaign_id, stats, error, fetched_at, ok_at)
@@ -685,7 +696,9 @@ def runner_stats():
 @bp.get("/api/scheduler/v1/stats")
 @device_api
 def api_stats():
-    """Latest LIVE stats for the app. Keeps the last good figures when a read fails."""
+    """Latest LIVE stats for the app. Keeps the last good figures when a read fails.
+    Figures a light run kept in the file (during a LIVE) win when they are newer."""
+    cached = wake.stats_cache_all()
     with db() as conn:
         rows = conn.execute("SELECT campaign_id, stats, error, fetched_at, ok_at FROM sched_live_stats").fetchall()
         approved = approved_map(conn)
@@ -696,9 +709,14 @@ def api_stats():
         stats = r[1] if r else None
         if isinstance(stats, str):
             stats = json.loads(stats)
-        out.append({"campaign_id": cid, "campaign_name": name, "stats": stats,
-                    "error": r[2] if r else "", "fetched_at": iso(r[3]) if r else None,
-                    "updated_at": iso(r[4]) if r else None})
+        item = {"campaign_id": cid, "campaign_name": name, "stats": stats,
+                "error": r[2] if r else "", "fetched_at": iso(r[3]) if r else None,
+                "updated_at": iso(r[4]) if r else None}
+        c = cached.get(cid)
+        if c and (not r or not r[3] or datetime.fromisoformat(c["fetched_at"]) > r[3]):
+            item.update(stats=c.get("stats") if c.get("stats") is not None else stats, error=c.get("error", ""),
+                        fetched_at=c["fetched_at"], updated_at=c.get("ok_at") or item["updated_at"])
+        out.append(item)
     return jsonify(server_time=iso(now_utc()), campaigns=out)
 
 
@@ -900,8 +918,20 @@ def api_history():
 @bp.post("/api/scheduler/runner/tiktok-token")
 @runner_api
 def runner_token():
+    now = now_utc()
+    c = wake.token_cache_get()
+    try:
+        if c and datetime.fromisoformat(c["expires_at"]) - now > timedelta(minutes=10):
+            # Cached (encrypted) so LIVE light runs do not wake the database for the token.
+            return jsonify(access_token=dec(c["token_enc"]), mcp_url=c["mcp_url"], expires_at=c["expires_at"])
+    except Exception:
+        pass
     try:
         token, url, expires = get_access_token()
+        try:
+            wake.token_cache_put({"token_enc": enc(token), "mcp_url": url, "expires_at": expires.isoformat()})
+        except Exception:
+            pass
     except ReauthRequired as e:
         return err("TIKTOK_REAUTH_REQUIRED", str(e), 503)
     except mcp_client.McpError as e:

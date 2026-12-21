@@ -7,6 +7,8 @@ import pytest
 
 from affiliate_scheduler import portal, runner, wake
 from test_affiliate_scheduler import RUNNER_TOKEN, add_schedule, device, env  # noqa: F401  (fixtures)
+import app as _portal_app
+portal_db = _portal_app.db
 
 MYT = wake.MYT
 RUNNER_H = {"Authorization": f"Bearer {RUNNER_TOKEN}"}
@@ -35,13 +37,31 @@ def on(monkeypatch):
 
 
 # ------------------------------------------------------------------ pure plan
-def test_live_awake_with_lead_and_stats_window():
+def light(plan, when):
+    return any(datetime.fromisoformat(a) <= when < datetime.fromisoformat(b) for a, b in plan.get("light", []))
+
+
+def test_live_is_light_and_only_on_off_and_tail_use_the_database():
     now = myt(2026, 12, 17, 20, 0)                     # Thursday
     plan = wake.build([nightly()], {}, now)
-    assert not awake(plan, myt(2026, 12, 17, 22, 15))
-    assert awake(plan, myt(2026, 12, 17, 22, 20))      # 10 min before ON
-    assert awake(plan, myt(2026, 12, 17, 23, 30))      # during the LIVE
-    assert awake(plan, myt(2026, 12, 18, 0, 29))
+    assert not awake(plan, myt(2026, 12, 17, 22, 15)) and not light(plan, myt(2026, 12, 17, 22, 15))
+    assert light(plan, myt(2026, 12, 17, 22, 20))      # 10 min before ON: stats only
+    assert awake(plan, myt(2026, 12, 17, 22, 29))      # the ON itself uses the database
+    # Once the ON is reported done, the LIVE itself no longer needs the database ...
+    on_ = "s32-2026-12-17-2230-0030-ENABLE"
+    plan = wake.build([nightly()], {on_: ("succeeded", 1, None)}, myt(2026, 12, 17, 22, 31))
+    assert light(plan, myt(2026, 12, 17, 23, 30)) and not awake(plan, myt(2026, 12, 17, 23, 30))
+    # ... until the OFF at 00:30 and the final-stats tail after it.
+    assert awake(plan, myt(2026, 12, 18, 0, 29)) and awake(plan, myt(2026, 12, 18, 0, 40))
+
+
+def test_mode_needs_the_approved_list_for_light(on):
+    on_ = "s32-2026-12-17-2230-0030-ENABLE"
+    now = myt(2026, 12, 17, 23, 0)
+    wake.save(wake.build([nightly()], {on_: ("succeeded", 1, None)}, now))
+    assert wake.mode(now) == "db"                      # no approved list in the plan: fail open
+    wake.save(wake.build([nightly()], {on_: ("succeeded", 1, None)}, now, approved={"1": "tashafrh"}))
+    assert wake.mode(now) == "light" and wake.plan_approved(now) == {"1": "tashafrh"}
 
 
 def test_sleep_window_but_off_at_0030_still_runs():
@@ -141,3 +161,63 @@ def test_runner_stops_when_idle():
             return 200, {"idle": True, "operations": []}
     assert runner.run(P(), True, "t") == 0
     assert calls == ["/api/scheduler/runner/claim"]
+
+
+def _no_db(monkeypatch):
+    def no_db():
+        raise AssertionError("database touched")
+    monkeypatch.setitem(portal._deps, "db", no_db)
+
+
+def test_light_claim_and_stats_never_touch_the_database(env, on, device, monkeypatch):
+    from test_affiliate_scheduler import APPROVED
+    now = myt(2026, 12, 17, 23, 0)
+    monkeypatch.setattr(portal, "now_utc", lambda: now)
+    on_ = "s32-2026-12-17-2230-0030-ENABLE"
+    wake.save(wake.build([nightly()], {on_: ("succeeded", 1, None)}, now, approved={APPROVED: "tashafrh"}))
+    real_db = portal._deps["db"]
+    _no_db(monkeypatch)
+    c = env.post("/api/scheduler/runner/claim", headers=RUNNER_H, json={}).json
+    assert c["light"] is True and c["operations"] == [] and c["approved"] == {APPROVED: "tashafrh"}
+    r = env.post("/api/scheduler/runner/stats", headers=RUNNER_H,
+                 json={"campaign_id": APPROVED, "stats": {"gmv": 12.5, "is_live": True}, "error": ""})
+    assert r.status_code == 200 and r.json["light"] is True
+    bad = env.post("/api/scheduler/runner/stats", headers=RUNNER_H, json={"campaign_id": "999", "stats": None})
+    assert bad.status_code == 400
+    monkeypatch.setitem(portal._deps, "db", real_db)   # the app may read the database; it shows the file figures
+    with portal_db() as conn:
+        conn.execute("INSERT INTO sched_campaigns (campaign_id, campaign_name, state, advertiser_id) "
+                     "VALUES (%s, 'tashafrh', 'approved', %s) ON CONFLICT (campaign_id) DO UPDATE SET state='approved'",
+                     (APPROVED, portal.ADVERTISER_ID))
+    out = env.get("/api/scheduler/v1/stats", headers=device).json["campaigns"]
+    mine = [x for x in out if x["campaign_id"] == APPROVED][0]
+    assert mine["stats"]["gmv"] == 12.5 and mine["fetched_at"].startswith("2026-12-17T15:00")
+
+
+def test_token_is_served_from_the_cache_without_the_database(env, on, monkeypatch):
+    now = myt(2026, 12, 17, 23, 0)
+    monkeypatch.setattr(portal, "now_utc", lambda: now)
+    wake.token_cache_put({"token_enc": portal.enc("tok-123"), "mcp_url": "https://business-api.tiktok.com/mcp",
+                          "expires_at": (now + timedelta(minutes=50)).isoformat()})
+    _no_db(monkeypatch)
+    r = env.post("/api/scheduler/runner/tiktok-token", headers=RUNNER_H, json={}).json
+    assert r["access_token"] == "tok-123"
+    wake.token_cache_put({"token_enc": portal.enc("old"), "mcp_url": "x",
+                          "expires_at": (now + timedelta(minutes=5)).isoformat()})   # nearly expired: not used
+    touched = []
+    monkeypatch.setitem(portal._deps, "db", lambda: touched.append(1) or (_ for _ in ()).throw(RuntimeError("db")))
+    env.post("/api/scheduler/runner/tiktok-token", headers=RUNNER_H, json={})
+    assert touched                                                  # went to the database for a fresh token
+
+
+def test_runner_light_skips_discovery_and_history():
+    calls = []
+
+    class P:
+        def post(self, path, body):
+            calls.append(path)
+            if path.endswith("/claim"):
+                return 200, {"light": True, "operations": [], "approved": {}}
+            return 503, {"error": "x", "message": "no token in test"}
+    assert runner.run(P(), True, "t") == 0
+    assert "/api/scheduler/runner/campaigns" not in calls and "/api/scheduler/runner/history-coverage" not in calls
