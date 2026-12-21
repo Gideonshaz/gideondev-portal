@@ -254,3 +254,52 @@ def token_cache_get():
 def should_skip(now):
     """True only when a fresh plan says nothing needs the database right now."""
     return mode(now) == "idle"
+
+
+# --------------------------------------------------------------- app read cache
+# The phone app's reads (status, schedules, campaigns, stats, executions...) are answered
+# from this file, so just opening the app does not wake the database. Anything that
+# changes the database clears it (see portal._clear_reads_after_writes).
+READ_LIFE = timedelta(hours=6)
+
+
+def _reads_path():
+    return _cache_path("gd_scheduler_reads.json")
+
+
+def reads_load(now):
+    data = _read_json(_reads_path())
+    try:
+        if data and now - datetime.fromisoformat(data["built_at"]) < READ_LIFE:
+            return data
+    except (KeyError, ValueError, TypeError):
+        pass
+    return {"built_at": now.isoformat(), "entries": {}, "devices": []}
+
+
+def reads_get(key, now):
+    return reads_load(now)["entries"].get(key)
+
+
+def reads_put(key, value, now):
+    data = reads_load(now)
+    data["entries"][key] = value
+    _write_json(_reads_path(), data)
+
+
+def device_known(digest, now):
+    return digest in reads_load(now).get("devices", [])
+
+
+def device_remember(digest, now):
+    data = reads_load(now)
+    if digest not in data["devices"]:
+        data["devices"].append(digest)
+        _write_json(_reads_path(), data)
+
+
+def reads_clear():
+    try:
+        os.remove(_reads_path())
+    except OSError:
+        pass

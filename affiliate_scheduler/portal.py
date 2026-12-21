@@ -13,7 +13,7 @@ import os
 import secrets
 from datetime import date, datetime, timedelta, timezone
 
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, flash, g, jsonify, redirect, render_template, request, url_for
 
 from affiliate_scheduler import mcp_client, morning_report, timing, wake
 from affiliate_scheduler.safety import ADVERTISER_ID, PROTECTED_IDS, clean_approved
@@ -29,10 +29,61 @@ _deps = {}
 def init_app(app, db, fernet, csrf):
     _deps.update(db=db, fernet=fernet, csrf=csrf)
     app.register_blueprint(bp)
+    app.after_request(_clear_reads_after_writes)
 
 
 def db():
+    try:
+        g.db_touched = True
+    except RuntimeError:          # outside a request (scripts, tests)
+        pass
     return _deps["db"]()
+
+
+# The app's read endpoints answered from wake's read cache (no database).
+CACHED_READS = {"scheduler.api_status", "scheduler.api_campaigns", "scheduler.api_schedules",
+                "scheduler.api_executions", "scheduler.api_stats", "scheduler.api_morning_report",
+                "scheduler.api_history"}
+
+
+def _clear_reads_after_writes(resp):
+    """Any request that used the database for something other than filling the app's read
+    cache may have changed what the app shows: drop the cache. Requests that never touched
+    the database (idle/light runs, cached reads) keep it."""
+    try:
+        if getattr(g, "db_touched", False) and request.endpoint not in CACHED_READS:
+            wake.reads_clear()
+    except Exception:
+        pass
+    return resp
+
+
+def cached_read(fn):
+    """Serve an app GET from the read cache; fill it on a miss. server_time stays live."""
+    from functools import wraps
+
+    @wraps(fn)
+    def wrapped(*a, **kw):
+        now = now_utc()
+        key = request.full_path
+        hit = None
+        if wake.enabled():
+            try:
+                hit = wake.reads_get(key, now)
+            except Exception:
+                hit = None
+        if hit is not None:
+            if "server_time" in hit:
+                hit["server_time"] = iso(now)
+            return jsonify(hit)
+        resp = fn(*a, **kw)
+        try:
+            if wake.enabled() and resp.status_code == 200 and resp.is_json:
+                wake.reads_put(key, resp.get_json(), now)
+        except Exception:
+            pass
+        return resp
+    return wrapped
 
 
 def enc(text):
@@ -82,12 +133,23 @@ def device_api(fn):
         if len(tok) < 20:
             return err("UNAUTHORIZED", "Missing or invalid device token", 401)
         digest = hashlib.sha256(tok.encode()).hexdigest()
+        now = now_utc()
+        if request.method == "GET" and wake.enabled():
+            try:
+                if wake.device_known(digest, now):     # checked against the database earlier
+                    return fn(*a, **kw)
+            except Exception:
+                pass
         with db() as conn:
             row = conn.execute("""UPDATE sched_devices SET last_seen=now()
                                   WHERE token_hash=%s AND revoked_at IS NULL RETURNING id""",
                                (digest,)).fetchone()
         if not row:
             return err("UNAUTHORIZED", "Device token not recognised or revoked", 401)
+        try:
+            wake.device_remember(digest, now)
+        except Exception:
+            pass
         return fn(*a, **kw)
     return wrapped
 
@@ -303,6 +365,7 @@ def validate(payload, now=None, approved=None):
 # ------------------------------------------------------------------ Android API
 @bp.get("/api/scheduler/v1/status")
 @device_api
+@cached_read
 def api_status():
     with db() as conn:
         live = conn.execute("SELECT live_enabled FROM sched_settings WHERE id=1").fetchone()[0]
@@ -332,6 +395,7 @@ def api_live():
 
 @bp.get("/api/scheduler/v1/campaigns")
 @device_api
+@cached_read
 def api_campaigns():
     """campaigns = approved (schedulable), pending = found by the scheduler run, waiting for a tap."""
     with db() as conn:
@@ -378,6 +442,7 @@ def api_campaign_ignore(cid):
 
 @bp.get("/api/scheduler/v1/schedules")
 @device_api
+@cached_read
 def api_schedules():
     with db() as conn:
         rows = conn.execute(f"SELECT {SCHED_COLS} FROM sched_schedules WHERE deleted_at IS NULL "
@@ -458,6 +523,7 @@ def api_delete(sid):
 
 @bp.get("/api/scheduler/v1/executions")
 @device_api
+@cached_read
 def api_executions():
     limit = max(1, min(request.args.get("limit", 50, type=int), 200))
     sid = request.args.get("schedule_id", type=int)
@@ -699,9 +765,28 @@ def api_stats():
     """Latest LIVE stats for the app. Keeps the last good figures when a read fails.
     Figures a light run kept in the file (during a LIVE) win when they are newer."""
     cached = wake.stats_cache_all()
-    with db() as conn:
-        rows = conn.execute("SELECT campaign_id, stats, error, fetched_at, ok_at FROM sched_live_stats").fetchall()
-        approved = approved_map(conn)
+    now = now_utc()
+    base = None
+    if wake.enabled():
+        try:
+            base = wake.reads_get("stats-base", now)
+        except Exception:
+            base = None
+    if base is None:
+        with db() as conn:
+            rows = conn.execute("SELECT campaign_id, stats, error, fetched_at, ok_at FROM sched_live_stats").fetchall()
+            approved = approved_map(conn)
+        base = {"approved": approved,
+                "rows": [[r[0], json.loads(r[1]) if isinstance(r[1], str) else r[1], r[2], iso(r[3]), iso(r[4])]
+                         for r in rows]}
+        try:
+            if wake.enabled():
+                wake.reads_put("stats-base", base, now)
+        except Exception:
+            pass
+    approved = base["approved"]
+    rows = [(r[0], r[1], r[2], datetime.fromisoformat(r[3]) if r[3] else None,
+             datetime.fromisoformat(r[4]) if r[4] else None) for r in base["rows"]]
     found = {r[0]: r for r in rows}
     out = []
     for cid, name in approved.items():
@@ -799,6 +884,7 @@ def runner_sessions():
 
 @bp.get("/api/scheduler/v1/morning-report")
 @device_api
+@cached_read
 def api_morning_report():
     """Ready-to-send LIVE Performance Report for one Malaysia day (default: yesterday)."""
     today = now_utc().astimezone(timing.MYT).date()
@@ -874,6 +960,7 @@ def _totals(days):
 
 @bp.get("/api/scheduler/v1/history")
 @device_api
+@cached_read
 def api_history():
     """Daily figures for a date range (Malaysia days, inclusive). Default: last 7 days.
     ?from=YYYY-MM-DD&to=YYYY-MM-DD&campaign_id=... (campaign_id optional)."""

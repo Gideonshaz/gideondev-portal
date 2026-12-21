@@ -232,3 +232,37 @@ def test_runner_light_skips_discovery_and_history():
             return 503, {"error": "x", "message": "no token in test"}
     assert runner.run(P(), True, "t") == 0
     assert "/api/scheduler/runner/campaigns" not in calls and "/api/scheduler/runner/history-coverage" not in calls
+
+
+def test_app_reads_come_from_the_cache_until_something_changes(env, on, device, monkeypatch):
+    wake.reads_clear()
+    sid = add_schedule()
+    urls = ["/api/scheduler/v1/status", "/api/scheduler/v1/schedules", "/api/scheduler/v1/campaigns",
+            "/api/scheduler/v1/stats", "/api/scheduler/v1/executions?limit=5"]
+    first = {u: env.get(u, headers=device) for u in urls}
+    assert all(r.status_code == 200 for r in first.values())
+    real_db = portal._deps["db"]
+    _no_db(monkeypatch)
+    for u in urls:                                       # opening the app again: no database at all
+        r = env.get(u, headers=device)
+        assert r.status_code == 200, u
+        if u.endswith("schedules"):
+            assert r.json["schedules"] == first[u].json["schedules"]
+    bad = env.get("/api/scheduler/v1/status", headers={"Authorization": "Bearer " + "z" * 40})
+    assert bad.status_code == 500 or bad.status_code == 401   # unknown device still goes to the database
+    monkeypatch.setitem(portal._deps, "db", real_db)
+    r = env.post(f"/api/scheduler/v1/schedules/{sid}/active", headers=device, json={"active": False})
+    assert r.status_code == 200                          # a change clears the saved copy ...
+    after = env.get("/api/scheduler/v1/schedules", headers=device).json["schedules"]
+    assert [s for s in after if s["id"] == sid][0]["active"] is False   # ... so the app sees it at once
+
+
+def test_idle_claim_keeps_the_app_cache(env, on, device, monkeypatch):
+    wake.reads_clear()
+    now = myt(2026, 12, 18, 3, 0)
+    monkeypatch.setattr(portal, "now_utc", lambda: now)
+    wake.save(wake.build([], {}, now))
+    env.get("/api/scheduler/v1/status", headers=device)
+    assert wake.reads_get("/api/scheduler/v1/status?", now) is not None
+    assert env.post("/api/scheduler/runner/claim", headers=RUNNER_H, json={}).json["idle"] is True
+    assert wake.reads_get("/api/scheduler/v1/status?", now) is not None
