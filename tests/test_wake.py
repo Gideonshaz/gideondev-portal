@@ -44,8 +44,8 @@ def light(plan, when):
 def test_live_is_light_and_only_on_off_and_tail_use_the_database():
     now = myt(2026, 12, 17, 20, 0)                     # Thursday
     plan = wake.build([nightly()], {}, now)
-    assert not awake(plan, myt(2026, 12, 17, 22, 15)) and not light(plan, myt(2026, 12, 17, 22, 15))
-    assert light(plan, myt(2026, 12, 17, 22, 20))      # 10 min before ON: stats only
+    assert not awake(plan, myt(2026, 12, 17, 22, 20)) and not light(plan, myt(2026, 12, 17, 22, 20))
+    assert light(plan, myt(2026, 12, 17, 22, 26))      # 5 min before ON: stats only
     assert awake(plan, myt(2026, 12, 17, 22, 29))      # the ON itself uses the database
     # Once the ON is reported done, the LIVE itself no longer needs the database ...
     on_ = "s32-2026-12-17-2230-0030-ENABLE"
@@ -99,8 +99,19 @@ def test_failed_off_keeps_database_awake_until_it_works():
 
 def test_daytime_refresh_slots_only():
     plan = wake.build([], {}, myt(2026, 12, 18, 8, 0))
-    assert awake(plan, myt(2026, 12, 18, 12, 5)) and awake(plan, myt(2026, 12, 18, 18, 5))
-    assert not awake(plan, myt(2026, 12, 18, 9, 0)) and not awake(plan, myt(2026, 12, 18, 12, 10))
+    assert awake(plan, myt(2026, 12, 18, 18, 5)) and awake(plan, myt(2026, 12, 19, 7, 5))
+    assert not awake(plan, myt(2026, 12, 18, 9, 0)) and not awake(plan, myt(2026, 12, 18, 12, 5))
+    assert not awake(plan, myt(2026, 12, 18, 18, 10))
+
+
+def test_stats_tail_is_ten_minutes():
+    # LIVE 20:00-22:00 on a day with no sleep clipping: awake until 22:10, asleep after.
+    s = nightly(id=41, weekdays=[0, 1, 2, 3, 4, 5, 6], live_start=time(20, 0), live_end=time(22, 0))
+    st = {"s41-2026-12-17-2000-2200-ENABLE": ("succeeded", 1, None),
+          "s41-2026-12-17-2000-2200-DISABLE": ("succeeded", 1, None)}   # OFF already reported
+    plan = wake.build([s], st, myt(2026, 12, 17, 22, 5))
+    assert awake(plan, myt(2026, 12, 17, 22, 9))
+    assert not awake(plan, myt(2026, 12, 17, 22, 11))
 
 
 def test_switched_off_schedule_still_finishes_its_off():
