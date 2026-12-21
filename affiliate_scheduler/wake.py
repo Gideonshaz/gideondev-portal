@@ -9,10 +9,14 @@ Awake (claims go to the database as before):
   * every ON/OFF operation that is not finished, from 2 minutes before it is due until
     it is reported or its window closes. These are never cut short, so a campaign
     ON/OFF is never skipped, sleep window or not;
-  * around each LIVE, from 10 minutes before the campaign turns on until 15 minutes
-    after the LIVE ends, so LIVE stats keep updating every 5 minutes;
-  * three short refresh slots a day (07:00, 12:00, 18:00 MYT) for sales history, the
-    morning report figures, the TikTok login and new-affiliate detection.
+  * around each LIVE, from 5 minutes before the campaign turns on until 10 minutes
+    after the LIVE ends, so LIVE stats keep updating every 5 minutes (one run after the
+    end still collects the final figures);
+  * two short refresh slots a day (07:00 and 18:00 MYT) for sales history, the morning
+    report figures, the TikTok login and new-affiliate detection.
+
+Trimmed 21 Dec 2026 (Gideon): lead 10->5 min, tail 15->10 min, the 12:00 slot dropped,
+so the portal database fits Neon's free 100 CU-hours (about 400 hours at 0.25 CU) a month.
 
 Fixed sleep window 00:30-06:55 MYT (Gideon, 18 Dec 2026): the LIVE lead/tail time and
 the refresh slots never fall inside it. Only an unfinished ON/OFF can wake it there, for
@@ -32,10 +36,10 @@ from affiliate_scheduler import timing
 MYT = timing.MYT
 SLEEP_START = time(0, 30)
 SLEEP_END = time(6, 55)
-LEAD = timedelta(minutes=10)
-TAIL = timedelta(minutes=15)
+LEAD = timedelta(minutes=5)
+TAIL = timedelta(minutes=10)
 SLACK = timedelta(minutes=2)
-REFRESH_SLOTS = (time(7, 0), time(12, 0), time(18, 0))
+REFRESH_SLOTS = (time(7, 0), time(18, 0))
 REFRESH_LEN = timedelta(minutes=10)
 PLAN_LIFE = timedelta(hours=24)
 DONE = ("succeeded", "dry_run", "rejected", "missed", "skipped_overlap")
